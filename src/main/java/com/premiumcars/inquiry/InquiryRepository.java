@@ -286,7 +286,9 @@ public class InquiryRepository {
 
     private static final String FACT_COUNTS = "count(*) FILTER (WHERE i.car_kind = 'CAR') AS cars, "
             + "count(*) FILTER (WHERE i.car_kind = 'SEARCH') AS searches ";
-    private static final String FACT_ORDER = "ORDER BY cars + searches DESC, ";
+    /** Output aliases cannot be used inside an ORDER BY expression, so the sum is counted again. */
+    private static final String FACT_ORDER =
+            "ORDER BY count(*) FILTER (WHERE i.car_kind IN ('CAR', 'SEARCH')) DESC, ";
 
     /** Per make (one row per make whatever its case, named by its most frequent spelling; null = not known). */
     public List<CarFactCount> countByCarMake(LocalDate from, LocalDate to, int limit) {
