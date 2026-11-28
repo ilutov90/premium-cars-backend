@@ -1537,7 +1537,6 @@ class JdbcRepositoriesTest {
         assertThat(report.byCarMakeModelYear()).filteredOn(c -> make.equals(c.make()))
                 .extracting(c -> c.model() + ":" + c.key() + ":" + c.cars() + ":" + c.searches())
                 .containsExactlyInAnyOrder("Ev6:2023:1:0", "Ev6:2021:0:1", "Ev6 GT:null:0:1");
-        assertThat(report.byCarFuel()).anySatisfy(c -> assertThat(c.key()).isEqualTo("HYBRID"));
         assertThat(report.byCarEngine()).anySatisfy(e -> {
             assertThat(e.fuel()).isEqualTo("HYBRID");
             assertThat(e.engineCc()).isEqualTo(1600);

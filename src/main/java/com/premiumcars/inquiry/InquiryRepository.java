@@ -307,17 +307,6 @@ public class InquiryRepository {
                 .list();
     }
 
-    /** Per fuel ({@code FuelType} name; null = not known: the general form has none). */
-    public List<CarFactCount> countByCarFuel(LocalDate from, LocalDate to) {
-        return jdbc.sql("SELECT i.car_fuel AS k, " + FACT_COUNTS + "FROM inquiry i " + PERIOD
-                        + "GROUP BY i.car_fuel " + FACT_ORDER + "k NULLS LAST")
-                .param("from", from)
-                .param("to", to)
-                .query((rs, n) -> new CarFactCount(null, null, rs.getString("k"), rs.getLong("cars"),
-                        rs.getLong("searches")))
-                .list();
-    }
-
     /** The inquiries about a car per fuel and engine size (cc rounded to 100; null = none, e.g. electric). */
     public List<EngineCount> countByCarEngine(LocalDate from, LocalDate to, int limit) {
         return jdbc.sql("SELECT i.car_fuel AS fuel, (round(i.car_engine_cc / 100.0) * 100)::int AS cc, "

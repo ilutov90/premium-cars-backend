@@ -148,7 +148,7 @@ public class InquiryService {
                 repo.countByUtmCampaign(start, end), repo.countByCar(start, end, 20), repo.countByWeek(start, end),
                 repo.funnelByUtmSource(start, end), repo.funnelByUtmCampaign(start, end),
                 repo.funnelByHeardFrom(start, end), repo.countLostReasons(start, end),
-                repo.countByCarMakeModelYear(start, end, CAR_ROWS), repo.countByCarFuel(start, end),
+                repo.countByCarMakeModelYear(start, end, CAR_ROWS),
                 repo.countByCarEngine(start, end, FACT_ROWS));
     }
 
