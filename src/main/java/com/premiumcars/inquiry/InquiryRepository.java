@@ -12,6 +12,8 @@ import org.springframework.jdbc.core.simple.JdbcClient;
 import org.springframework.stereotype.Repository;
 
 import com.premiumcars.inquiry.InquiryDtos.CarCount;
+import com.premiumcars.inquiry.InquiryDtos.CarFactCount;
+import com.premiumcars.inquiry.InquiryDtos.EngineCount;
 import com.premiumcars.inquiry.InquiryDtos.Count;
 import com.premiumcars.inquiry.InquiryDtos.Funnel;
 import com.premiumcars.inquiry.InquiryDtos.WeekCount;
@@ -57,9 +59,11 @@ public class InquiryRepository {
     }
 
     public long insert(Long carId, String name, String phone, String email, String message, HeardFrom heardFrom,
-                       Attribution attribution) {
+                       Attribution attribution, InquiryCarFacts facts) {
         Attribution a = attribution == null ? Attribution.NONE : attribution;
+        InquiryCarFacts f = facts == null ? InquiryCarFacts.UNKNOWN : facts;
         Map<String, Object> p = new HashMap<>();
+        putFacts(p, f);
         p.put("carId", carId);
         p.put("name", name);
         p.put("phone", phone);
@@ -75,13 +79,60 @@ public class InquiryRepository {
         p.put("referrer", a.referrer());
         return jdbc.sql("""
                         INSERT INTO inquiry (car_id, name, phone, email, message, status, created_at, heard_from,
-                                             utm_source, utm_medium, utm_campaign, utm_content, landing_path, referrer)
+                                             utm_source, utm_medium, utm_campaign, utm_content, landing_path, referrer,
+                                             car_kind, car_make, car_model, car_year, car_fuel, car_engine_cc,
+                                             car_engine, car_power_hp)
                         VALUES (:carId, :name, :phone, :email, :message, :status, now(), :heardFrom,
-                                :utmSource, :utmMedium, :utmCampaign, :utmContent, :landingPath, :referrer)
+                                :utmSource, :utmMedium, :utmCampaign, :utmContent, :landingPath, :referrer,
+                                :kind, :make, :model, :year, :fuel, :engineCc, :engine, :powerHp)
                         RETURNING id""")
                 .params(p)
                 .query(Long.class)
                 .single();
+    }
+
+    private static void putFacts(Map<String, Object> p, InquiryCarFacts f) {
+        p.put("kind", f.kind().name());
+        p.put("make", f.make());
+        p.put("model", f.model());
+        p.put("year", f.year());
+        p.put("fuel", f.fuel() == null ? null : f.fuel().name());
+        p.put("engineCc", f.engineCc());
+        p.put("engine", f.engine());
+        p.put("powerHp", f.powerHp());
+    }
+
+    /** The catalog's makes (any status), to read a make out of the general form's text. */
+    public List<String> knownMakes() {
+        return jdbc.sql("SELECT DISTINCT make FROM car WHERE make IS NOT NULL AND make <> ''")
+                .query(String.class)
+                .list();
+    }
+
+    /** An inquiry not filled yet ({@code car_kind} null, 053): its id and message. */
+    public record Unfilled(long id, String message) {
+    }
+
+    public List<Unfilled> unfilled(long afterId, int limit) {
+        return jdbc.sql("SELECT id, message FROM inquiry WHERE car_kind IS NULL AND id > :after ORDER BY id LIMIT :limit")
+                .param("after", afterId)
+                .param("limit", limit)
+                .query((rs, n) -> new Unfilled(rs.getLong("id"), rs.getString("message")))
+                .list();
+    }
+
+    /** Fills an inquiry's facts unless they were filled meanwhile. */
+    public boolean fillFacts(long id, InquiryCarFacts facts) {
+        Map<String, Object> p = new HashMap<>();
+        putFacts(p, facts);
+        p.put("id", id);
+        return jdbc.sql("""
+                        UPDATE inquiry SET car_kind = :kind, car_make = :make, car_model = :model, car_year = :year,
+                               car_fuel = :fuel, car_engine_cc = :engineCc, car_engine = :engine,
+                               car_power_hp = :powerHp
+                        WHERE id = :id AND car_kind IS NULL""")
+                .params(p)
+                .update() == 1;
     }
 
     public Optional<Inquiry> findById(long id) {
@@ -228,6 +279,102 @@ public class InquiryRepository {
                 .param("limit", limit)
                 .query((rs, n) -> new CarCount(rs.getObject("car_id", Long.class), rs.getString("title"),
                         rs.getString("slug"), rs.getLong("n")))
+                .list();
+    }
+
+    // --- what the inquiries asked about (053) ---
+
+    private static final String FACT_COUNTS = "count(*) FILTER (WHERE i.car_kind = 'CAR') AS cars, "
+            + "count(*) FILTER (WHERE i.car_kind = 'SEARCH') AS searches ";
+    /** Output aliases cannot be used inside an ORDER BY expression, so the sum is counted again. */
+    private static final String FACT_ORDER =
+            "ORDER BY count(*) FILTER (WHERE i.car_kind IN ('CAR', 'SEARCH')) DESC, ";
+
+    /** Per make (one row per make whatever its case, named by its most frequent spelling; null = not known). */
+    public List<CarFactCount> countByCarMake(LocalDate from, LocalDate to, int limit) {
+        return jdbc.sql("SELECT mode() WITHIN GROUP (ORDER BY i.car_make) AS make, " + FACT_COUNTS
+                        + "FROM inquiry i " + PERIOD + "GROUP BY lower(i.car_make) " + FACT_ORDER
+                        + "make NULLS LAST LIMIT :limit")
+                .param("from", from)
+                .param("to", to)
+                .param("limit", limit)
+                .query((rs, n) -> new CarFactCount(rs.getString("make"), null, null, rs.getLong("cars"),
+                        rs.getLong("searches")))
+                .list();
+    }
+
+    /** Per make and model (the inquiries with a model). */
+    public List<CarFactCount> countByCarModel(LocalDate from, LocalDate to, int limit) {
+        return jdbc.sql("SELECT mode() WITHIN GROUP (ORDER BY i.car_make) AS make, "
+                        + "mode() WITHIN GROUP (ORDER BY i.car_model) AS model, " + FACT_COUNTS
+                        + "FROM inquiry i " + PERIOD + "AND i.car_model IS NOT NULL "
+                        + "GROUP BY lower(i.car_make), lower(i.car_model) " + FACT_ORDER
+                        + "make NULLS LAST, model LIMIT :limit")
+                .param("from", from)
+                .param("to", to)
+                .param("limit", limit)
+                .query((rs, n) -> new CarFactCount(rs.getString("make"), rs.getString("model"), null,
+                        rs.getLong("cars"), rs.getLong("searches")))
+                .list();
+    }
+
+    /** Per year (a car's year; the general form's "from" year), newest first; null = not known. */
+    public List<CarFactCount> countByCarYear(LocalDate from, LocalDate to) {
+        return jdbc.sql("SELECT i.car_year::text AS k, " + FACT_COUNTS + "FROM inquiry i " + PERIOD
+                        + "GROUP BY i.car_year ORDER BY i.car_year DESC NULLS LAST")
+                .param("from", from)
+                .param("to", to)
+                .query((rs, n) -> new CarFactCount(null, null, rs.getString("k"), rs.getLong("cars"),
+                        rs.getLong("searches")))
+                .list();
+    }
+
+    /** Per fuel ({@code FuelType} name; null = not known: the general form has none). */
+    public List<CarFactCount> countByCarFuel(LocalDate from, LocalDate to) {
+        return jdbc.sql("SELECT i.car_fuel AS k, " + FACT_COUNTS + "FROM inquiry i " + PERIOD
+                        + "GROUP BY i.car_fuel " + FACT_ORDER + "k NULLS LAST")
+                .param("from", from)
+                .param("to", to)
+                .query((rs, n) -> new CarFactCount(null, null, rs.getString("k"), rs.getLong("cars"),
+                        rs.getLong("searches")))
+                .list();
+    }
+
+    /** The inquiries about a car per fuel and engine size (cc rounded to 100; null = none, e.g. electric). */
+    public List<EngineCount> countByCarEngine(LocalDate from, LocalDate to, int limit) {
+        return jdbc.sql("SELECT i.car_fuel AS fuel, (round(i.car_engine_cc / 100.0) * 100)::int AS cc, "
+                        + "count(*) AS n FROM inquiry i " + PERIOD + "AND i.car_kind = 'CAR' "
+                        + "GROUP BY 1, 2 ORDER BY n DESC, fuel NULLS LAST, cc NULLS LAST LIMIT :limit")
+                .param("from", from)
+                .param("to", to)
+                .param("limit", limit)
+                .query((rs, n) -> new EngineCount(rs.getString("fuel"), rs.getObject("cc", Integer.class),
+                        rs.getLong("n")))
+                .list();
+    }
+
+    /** One inquiry with what it asked about, for the CSV download. */
+    public record FactsRow(long id, OffsetDateTime createdAt, String kind, Long carId, String make, String model,
+                           Integer year, String fuel, Integer engineCc, String engine, Integer powerHp, String status,
+                           String heardFrom, String utmSource, String utmCampaign) {
+    }
+
+    /** The period's inquiries, oldest first. */
+    public List<FactsRow> factsRows(LocalDate from, LocalDate to) {
+        return jdbc.sql("""
+                        SELECT i.id, i.created_at, i.car_kind, i.car_id, i.car_make, i.car_model, i.car_year,
+                               i.car_fuel, i.car_engine_cc, i.car_engine, i.car_power_hp, i.status, i.heard_from,
+                               i.utm_source, i.utm_campaign
+                        FROM inquiry i
+                        """ + PERIOD + "ORDER BY i.created_at, i.id")
+                .param("from", from)
+                .param("to", to)
+                .query((rs, n) -> new FactsRow(rs.getLong("id"), rs.getObject("created_at", OffsetDateTime.class),
+                        rs.getString("car_kind"), rs.getObject("car_id", Long.class), rs.getString("car_make"),
+                        rs.getString("car_model"), rs.getObject("car_year", Integer.class), rs.getString("car_fuel"),
+                        rs.getObject("car_engine_cc", Integer.class), rs.getString("car_engine"),
+                        rs.getObject("car_power_hp", Integer.class), rs.getString("status"),
+                        rs.getString("heard_from"), rs.getString("utm_source"), rs.getString("utm_campaign")))
                 .list();
     }
 

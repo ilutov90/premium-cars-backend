@@ -101,6 +101,9 @@ class JdbcRepositoriesTest {
     org.springframework.jdbc.core.simple.JdbcClient jdbcClient;
 
     @Autowired
+    com.premiumcars.inquiry.InquiryRepository inquiryRepository;
+
+    @Autowired
     com.premiumcars.autoimport.RemovedReportRepository removedReport;
 
     @Autowired
@@ -1510,6 +1513,68 @@ class JdbcRepositoriesTest {
         return new com.premiumcars.order.OrderDtos.OrderRequest(carId,
                 new com.premiumcars.order.Customer("Lead Buyer", phone, null, null, null, null, null), null, null,
                 null, com.premiumcars.order.OrderStatus.LEAD, null, null, null, nextContactAt, null);
+    }
+
+    @Test
+    void testReport_InquiriesAboutCarsAndSearches_CountsWhatTheyAskedAbout() {
+        String make = "Mk" + UUID.randomUUID().toString().substring(0, 8);
+        String ref = "IC" + UUID.randomUUID().toString().substring(0, 8);
+        AdminCar car = carService.createDraft(new ImportedCar(ref, null,
+                CarSpecs.builder().title(make + " Ev6 2023").make(make).model("Ev6").year(2023)
+                        .fuelType(FuelType.HYBRID).engineCc(1598).engine("1.6 T-GDi").powerHp(230).build(),
+                new BigDecimal("15000"), "EUR", List.of(), List.of()), CarSource.AUTOWINI,
+                "https://www.autowini.com/goods/detail?listingId=" + ref);
+        carService.changeStatus(car.id(), CarStatus.PUBLISHED);
+
+        var aboutCar = inquiryService.create(new InquiryRequest(null, "0888100001", null, "Available?", car.id(),
+                null, true, null, null));
+        inquiryService.create(new InquiryRequest(null, "0888100002", null, "Търся: " + make + " Ev6, от 2021 г.",
+                null, null, true, null, null, new com.premiumcars.inquiry.InquiryDtos.Wanted(make.toUpperCase(), " Ev6 ", 2021)));
+        inquiryService.create(new InquiryRequest(null, "0888100003", null, "Търся: " + make + " Ev6 GT", null,
+                null, true, null, null));
+
+        var report = inquiryService.report(null, null);
+        assertThat(report.byCarMake()).filteredOn(c -> make.equals(c.make())).singleElement()
+                .satisfies(c -> assertThat(c.cars()).isEqualTo(1))
+                .satisfies(c -> assertThat(c.searches()).isEqualTo(2));
+        assertThat(report.byCarModel()).filteredOn(c -> make.equals(c.make()))
+                .extracting(c -> c.model() + ":" + c.cars() + ":" + c.searches())
+                .containsExactlyInAnyOrder("Ev6:1:1", "Ev6 GT:0:1");
+        assertThat(report.byCarFuel()).anySatisfy(c -> assertThat(c.key()).isEqualTo("HYBRID"));
+        assertThat(report.byCarYear()).anySatisfy(c -> assertThat(c.key()).isEqualTo("2021"));
+        assertThat(report.byCarEngine()).anySatisfy(e -> {
+            assertThat(e.fuel()).isEqualTo("HYBRID");
+            assertThat(e.engineCc()).isEqualTo(1600);
+        });
+
+        carService.delete(car.id());
+        String csv = new String(inquiryService.factsCsv(null, null), java.nio.charset.StandardCharsets.UTF_8);
+        assertThat(csv).startsWith("\uFEFFid,created,kind,")
+                .contains(aboutCar.id() + ",").contains(",CAR,," + make + ",Ev6,2023,HYBRID,1598,1.6 T-GDi,230,NEW,");
+    }
+
+    @Test
+    void testRun_OlderInquiriesWithoutFacts_FilledFromTheirMessages() {
+        String make = "Mk" + UUID.randomUUID().toString().substring(0, 8);
+        orderTestCar(make + " anchor");
+        jdbcClient.sql("UPDATE car SET make = :make WHERE title = :title")
+                .param("make", make).param("title", make + " anchor").update();
+        long search = jdbcClient.sql("INSERT INTO inquiry (name, phone, message, status, created_at) "
+                        + "VALUES ('', '0888200001', :m, 'NEW', now()) RETURNING id")
+                .param("m", "Търся: " + make.toLowerCase() + " Big Model, от 2020 г.")
+                .query(Long.class).single();
+        long other = jdbcClient.sql("INSERT INTO inquiry (name, phone, message, status, created_at) "
+                        + "VALUES ('', '0888200002', 'Hello', 'NEW', now()) RETURNING id")
+                .query(Long.class).single();
+
+        assertThat(new com.premiumcars.inquiry.InquiryFactsBackfill(inquiryRepository).run())
+                .isGreaterThanOrEqualTo(2);
+
+        assertThat(jdbcClient.sql("SELECT car_kind || '|' || car_make || '|' || car_model || '|' || car_year "
+                        + "FROM inquiry WHERE id = :id").param("id", search).query(String.class).single())
+                .isEqualTo("SEARCH|" + make + "|Big Model|2020");
+        assertThat(jdbcClient.sql("SELECT car_kind FROM inquiry WHERE id = :id").param("id", other)
+                .query(String.class).single()).isEqualTo("UNKNOWN");
     }
 
     @Test
