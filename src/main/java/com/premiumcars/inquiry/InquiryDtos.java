@@ -76,9 +76,8 @@ public final class InquiryDtos {
     }
 
     /**
-     * Inquiries per make, model, year or fuel: {@code cars} about a car on the site, {@code searches} from the general
-     * form. A make / model row fills those (named by their most frequent spelling), a year or fuel row {@code key};
-     * null = not known.
+     * Inquiries per make + model + year or per fuel: {@code cars} about a car on the site, {@code searches} from the
+     * general form. {@code key} is the year (make + model + year rows) or the fuel; null = not known.
      */
     public record CarFactCount(String make, String model, String key, long cars, long searches) {
     }
@@ -110,9 +109,8 @@ public final class InquiryDtos {
      * @param funnelByCampaign per utm_campaign, the same
      * @param funnelByHeardFrom per answer to "Откъде научихте за нас?", the same
      * @param lostReasons   why the period's inquiries did not buy (a {@code LostReason} name; null = not given)
-     * @param byCarMake     what the inquiries asked about (053): per make, the most first
-     * @param byCarModel    per make and model, the most first
-     * @param byCarYear     per year, newest first
+     * @param byCarMakeModelYear what the inquiries asked about (053): per make, model and year together, the most
+     *                      first (up to 100)
      * @param byCarFuel     per fuel (the inquiries about a car; the general form has none)
      * @param byCarEngine   the inquiries about a car per fuel and engine size
      */
@@ -120,8 +118,7 @@ public final class InquiryDtos {
                                 List<Count> byHeardFrom, List<Count> byUtmSource, List<Count> byUtmCampaign,
                                 List<CarCount> byCar, List<WeekCount> byWeek, List<Funnel> funnelBySource,
                                 List<Funnel> funnelByCampaign, List<Funnel> funnelByHeardFrom,
-                                List<Count> lostReasons, List<CarFactCount> byCarMake,
-                                List<CarFactCount> byCarModel, List<CarFactCount> byCarYear,
+                                List<Count> lostReasons, List<CarFactCount> byCarMakeModelYear,
                                 List<CarFactCount> byCarFuel, List<EngineCount> byCarEngine) {
     }
 }

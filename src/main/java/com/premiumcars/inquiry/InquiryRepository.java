@@ -290,42 +290,20 @@ public class InquiryRepository {
     private static final String FACT_ORDER =
             "ORDER BY count(*) FILTER (WHERE i.car_kind IN ('CAR', 'SEARCH')) DESC, ";
 
-    /** Per make (one row per make whatever its case, named by its most frequent spelling; null = not known). */
-    public List<CarFactCount> countByCarMake(LocalDate from, LocalDate to, int limit) {
-        return jdbc.sql("SELECT mode() WITHIN GROUP (ORDER BY i.car_make) AS make, " + FACT_COUNTS
-                        + "FROM inquiry i " + PERIOD + "GROUP BY lower(i.car_make) " + FACT_ORDER
-                        + "make NULLS LAST LIMIT :limit")
-                .param("from", from)
-                .param("to", to)
-                .param("limit", limit)
-                .query((rs, n) -> new CarFactCount(rs.getString("make"), null, null, rs.getLong("cars"),
-                        rs.getLong("searches")))
-                .list();
-    }
-
-    /** Per make and model (the inquiries with a model). */
-    public List<CarFactCount> countByCarModel(LocalDate from, LocalDate to, int limit) {
+    /**
+     * Per make, model and year together (case aside, named by their most frequent spelling; the general form's "from"
+     * year counts as the year), the most first; a null part = not known.
+     */
+    public List<CarFactCount> countByCarMakeModelYear(LocalDate from, LocalDate to, int limit) {
         return jdbc.sql("SELECT mode() WITHIN GROUP (ORDER BY i.car_make) AS make, "
-                        + "mode() WITHIN GROUP (ORDER BY i.car_model) AS model, " + FACT_COUNTS
-                        + "FROM inquiry i " + PERIOD + "AND i.car_model IS NOT NULL "
-                        + "GROUP BY lower(i.car_make), lower(i.car_model) " + FACT_ORDER
-                        + "make NULLS LAST, model LIMIT :limit")
+                        + "mode() WITHIN GROUP (ORDER BY i.car_model) AS model, i.car_year::text AS k, " + FACT_COUNTS
+                        + "FROM inquiry i " + PERIOD + "GROUP BY lower(i.car_make), lower(i.car_model), i.car_year "
+                        + FACT_ORDER + "make NULLS LAST, model NULLS LAST, k DESC NULLS LAST LIMIT :limit")
                 .param("from", from)
                 .param("to", to)
                 .param("limit", limit)
-                .query((rs, n) -> new CarFactCount(rs.getString("make"), rs.getString("model"), null,
+                .query((rs, n) -> new CarFactCount(rs.getString("make"), rs.getString("model"), rs.getString("k"),
                         rs.getLong("cars"), rs.getLong("searches")))
-                .list();
-    }
-
-    /** Per year (a car's year; the general form's "from" year), newest first; null = not known. */
-    public List<CarFactCount> countByCarYear(LocalDate from, LocalDate to) {
-        return jdbc.sql("SELECT i.car_year::text AS k, " + FACT_COUNTS + "FROM inquiry i " + PERIOD
-                        + "GROUP BY i.car_year ORDER BY i.car_year DESC NULLS LAST")
-                .param("from", from)
-                .param("to", to)
-                .query((rs, n) -> new CarFactCount(null, null, rs.getString("k"), rs.getLong("cars"),
-                        rs.getLong("searches")))
                 .list();
     }
 
