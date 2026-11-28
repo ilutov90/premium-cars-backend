@@ -4,8 +4,11 @@ import java.time.Instant;
 import java.time.LocalDate;
 import java.util.List;
 
+import jakarta.validation.Valid;
 import jakarta.validation.constraints.AssertTrue;
 import jakarta.validation.constraints.Email;
+import jakarta.validation.constraints.Max;
+import jakarta.validation.constraints.Min;
 import jakarta.validation.constraints.NotNull;
 import jakarta.validation.constraints.Size;
 
@@ -20,6 +23,8 @@ public final class InquiryDtos {
      * @param privacyAccepted the customer ticked "I have read the privacy policy"; required (must be true)
      * @param heardFrom       "Откъде научихте за нас?"; optional
      * @param attribution     UTM parameters, landing page and referring site of the visit; optional
+     * @param wanted          the general form's make, model and year, for the statistics; optional (without it the
+     *                        message "Търся: ..." is read)
      */
     public record InquiryRequest(
             @Size(max = 100) String name, // optional since the short form (October 2026); stored as ""
@@ -30,8 +35,19 @@ public final class InquiryDtos {
             String website,
             @NotNull @AssertTrue Boolean privacyAccepted,
             HeardFrom heardFrom,
-            Attribution attribution
+            Attribution attribution,
+            @Valid Wanted wanted
     ) {
+
+        public InquiryRequest(String name, String phone, String email, String message, Long carId, String website,
+                              Boolean privacyAccepted, HeardFrom heardFrom, Attribution attribution) {
+            this(name, phone, email, message, carId, website, privacyAccepted, heardFrom, attribution, null);
+        }
+    }
+
+    /** The general form's choices, for the statistics (the message says the same in words); each optional. */
+    public record Wanted(@Size(max = 100) String make, @Size(max = 100) String model,
+                         @Min(1950) @Max(2100) Integer year) {
     }
 
     public record InquiryCreated(Long id) {
@@ -59,6 +75,18 @@ public final class InquiryDtos {
     public record CarCount(Long carId, String carTitle, String carSlug, long count) {
     }
 
+    /**
+     * Inquiries per make, model, year or fuel: {@code cars} about a car on the site, {@code searches} from the general
+     * form. A make / model row fills those (named by their most frequent spelling), a year or fuel row {@code key};
+     * null = not known.
+     */
+    public record CarFactCount(String make, String model, String key, long cars, long searches) {
+    }
+
+    /** Inquiries about a car per fuel and engine size (cc rounded to 100; null = none or not known). */
+    public record EngineCount(String fuel, Integer engineCc, long count) {
+    }
+
     public record WeekCount(LocalDate weekStart, long count) {
     }
 
@@ -82,11 +110,18 @@ public final class InquiryDtos {
      * @param funnelByCampaign per utm_campaign, the same
      * @param funnelByHeardFrom per answer to "Откъде научихте за нас?", the same
      * @param lostReasons   why the period's inquiries did not buy (a {@code LostReason} name; null = not given)
+     * @param byCarMake     what the inquiries asked about (053): per make, the most first
+     * @param byCarModel    per make and model, the most first
+     * @param byCarYear     per year, newest first
+     * @param byCarFuel     per fuel (the inquiries about a car; the general form has none)
+     * @param byCarEngine   the inquiries about a car per fuel and engine size
      */
     public record InquiryReport(LocalDate from, LocalDate to, long total, List<Count> byStatus,
                                 List<Count> byHeardFrom, List<Count> byUtmSource, List<Count> byUtmCampaign,
                                 List<CarCount> byCar, List<WeekCount> byWeek, List<Funnel> funnelBySource,
                                 List<Funnel> funnelByCampaign, List<Funnel> funnelByHeardFrom,
-                                List<Count> lostReasons) {
+                                List<Count> lostReasons, List<CarFactCount> byCarMake,
+                                List<CarFactCount> byCarModel, List<CarFactCount> byCarYear,
+                                List<CarFactCount> byCarFuel, List<EngineCount> byCarEngine) {
     }
 }
