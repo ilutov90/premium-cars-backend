@@ -38,7 +38,8 @@ public class InquiryService {
     private static final ZoneId SOFIA = ZoneId.of("Europe/Sofia");
     /** The longest period one report covers. */
     static final int MAX_REPORT_DAYS = 366;
-    /** The most rows of the report's make, model and engine lists. */
+    /** The most rows of the report's make + model + year list and of its engine list. */
+    static final int CAR_ROWS = 100;
     static final int FACT_ROWS = 50;
     private static final DateTimeFormatter CSV_TIME = DateTimeFormatter.ofPattern("yyyy-MM-dd HH:mm");
 
@@ -147,8 +148,7 @@ public class InquiryService {
                 repo.countByUtmCampaign(start, end), repo.countByCar(start, end, 20), repo.countByWeek(start, end),
                 repo.funnelByUtmSource(start, end), repo.funnelByUtmCampaign(start, end),
                 repo.funnelByHeardFrom(start, end), repo.countLostReasons(start, end),
-                repo.countByCarMake(start, end, FACT_ROWS), repo.countByCarModel(start, end, FACT_ROWS),
-                repo.countByCarYear(start, end), repo.countByCarFuel(start, end),
+                repo.countByCarMakeModelYear(start, end, CAR_ROWS),
                 repo.countByCarEngine(start, end, FACT_ROWS));
     }
 

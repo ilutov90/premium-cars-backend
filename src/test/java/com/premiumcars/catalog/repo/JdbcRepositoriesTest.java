@@ -1534,14 +1534,9 @@ class JdbcRepositoriesTest {
                 null, true, null, null));
 
         var report = inquiryService.report(null, null);
-        assertThat(report.byCarMake()).filteredOn(c -> make.equals(c.make())).singleElement()
-                .satisfies(c -> assertThat(c.cars()).isEqualTo(1))
-                .satisfies(c -> assertThat(c.searches()).isEqualTo(2));
-        assertThat(report.byCarModel()).filteredOn(c -> make.equals(c.make()))
-                .extracting(c -> c.model() + ":" + c.cars() + ":" + c.searches())
-                .containsExactlyInAnyOrder("Ev6:1:1", "Ev6 GT:0:1");
-        assertThat(report.byCarFuel()).anySatisfy(c -> assertThat(c.key()).isEqualTo("HYBRID"));
-        assertThat(report.byCarYear()).anySatisfy(c -> assertThat(c.key()).isEqualTo("2021"));
+        assertThat(report.byCarMakeModelYear()).filteredOn(c -> make.equals(c.make()))
+                .extracting(c -> c.model() + ":" + c.key() + ":" + c.cars() + ":" + c.searches())
+                .containsExactlyInAnyOrder("Ev6:2023:1:0", "Ev6:2021:0:1", "Ev6 GT:null:0:1");
         assertThat(report.byCarEngine()).anySatisfy(e -> {
             assertThat(e.fuel()).isEqualTo("HYBRID");
             assertThat(e.engineCc()).isEqualTo(1600);
