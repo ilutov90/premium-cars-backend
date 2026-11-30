@@ -18,6 +18,7 @@ import org.junit.jupiter.api.Test;
 import com.premiumcars.common.BadRequestException;
 import com.premiumcars.importing.ImportedCar;
 import com.premiumcars.importing.PageFetcher;
+import com.premiumcars.importing.SourceBlockedException;
 import com.premiumcars.importing.browser.PageRenderer;
 
 class GuaziSourceAdapterTest {
@@ -181,9 +182,41 @@ class GuaziSourceAdapterTest {
                 .isInstanceOf(BadRequestException.class)
                 .hasMessageContaining("Next.js data missing");
 
-        browser.on = true; // browser on, but the check page stays
+        browser.on = true; // browser on, but the check page stays: guazi blocks the server
+        assertThatThrownBy(() -> adapter.importFrom(tesla))
+                .isInstanceOf(SourceBlockedException.class)
+                .hasMessageContaining("bot check");
+    }
+
+    @Test
+    void testImportFrom_checkPageRefusedAndBrowserStuck_sourceBlocked() {
+        URI tesla = URI.create("https://en.guazi.com/products/x-bxrayk2hvc.html");
+        pages.refusal = new BadRequestException("Source page returned HTTP 567 for " + tesla);
+        browser.on = true;
+
+        assertThatThrownBy(() -> adapter.importFrom(tesla))
+                .isInstanceOf(SourceBlockedException.class)
+                .hasMessageContaining("plain download 0 characters");
+    }
+
+    @Test
+    void testImportFrom_wafPageWithCaptchaWord_sourceBlocked() {
+        URI tesla = URI.create("https://en.guazi.com/products/x-bxrayk2hvc.html");
+        pages.answer = "<html><body><div id=\"WAF_NC_WRAPPER\">captcha</div>" + "x".repeat(25_000) + "</body></html>";
+        browser.on = true;
+
+        assertThatThrownBy(() -> adapter.importFrom(tesla)).isInstanceOf(SourceBlockedException.class);
+    }
+
+    @Test
+    void testImportFrom_largePageWithoutListing_failsAsBefore() {
+        URI tesla = URI.create("https://en.guazi.com/products/x-bxrayk2hvc.html");
+        pages.answer = "<html><body>" + "x".repeat(GuaziSourceAdapter.CHECK_PAGE_MAX_CHARS) + "</body></html>";
+        browser.on = true;
+
         assertThatThrownBy(() -> adapter.importFrom(tesla))
                 .isInstanceOf(BadRequestException.class)
+                .isNotInstanceOf(SourceBlockedException.class)
                 .hasMessageContaining("not even in the browser");
     }
 
