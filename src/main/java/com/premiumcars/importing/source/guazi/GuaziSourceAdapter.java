@@ -19,6 +19,7 @@ import com.premiumcars.common.BadRequestException;
 import com.premiumcars.importing.ImportedCar;
 import com.premiumcars.importing.PageFetcher;
 import com.premiumcars.importing.SourceAdapter;
+import com.premiumcars.importing.SourceBlockedException;
 import com.premiumcars.importing.browser.PageRenderer;
 import com.premiumcars.importing.browser.PageRenderer.RenderedPage;
 import com.premiumcars.importing.source.guazi.GuaziPageParser.ParsedPage;
@@ -31,6 +32,9 @@ import com.premiumcars.importing.source.guazi.GuaziPageParser.ParsedPage;
  * guazi's permission (October 2026) the page is then opened in the headless browser ({@link PageRenderer}), which
  * runs that script like a visitor's browser. Browser loads are kept at least {@link #MIN_INTERVAL_MS} apart and run
  * one at a time. A page saved in the admin's own browser can still be imported ({@link #importFromHtml}).
+ * When the browser does not get past the check either and the plain download was refused or was only the check page
+ * ({@link #CHECK_PAGE_MAX_CHARS}), guazi blocks the server: {@link SourceBlockedException}, so the automatic import
+ * keeps the listing queued and pauses guazi's queue instead of counting a failure.
  */
 @Component
 @Order(12)
@@ -40,6 +44,12 @@ public class GuaziSourceAdapter implements SourceAdapter {
 
     /** Pause between two browser loads of guazi pages: gentle on their site, also for bulk imports later. */
     static final long MIN_INTERVAL_MS = 1_000;
+    /**
+     * A page without the listing and shorter than this is guazi's bot check (WAF, captcha: about 25 KB), not a listing
+     * (about 1.3 MB, Nov 2026) or another page of the site: guazi is blocking the server, not answering for the listing.
+     * Never "captcha" in the HTML: every real page carries that word in its texts.
+     */
+    static final int CHECK_PAGE_MAX_CHARS = 100_000;
     /** The listing is there once the page's Next.js data holds rawData. */
     private static final Pattern LISTING_READY = Pattern.compile("rawData");
 
@@ -105,6 +115,7 @@ public class GuaziSourceAdapter implements SourceAdapter {
                     + url);
         }
         String html;
+        boolean refused = false;
         try {
             html = fetcher.fetchHtml(page);
         } catch (BadRequestException e) {
@@ -115,6 +126,7 @@ public class GuaziSourceAdapter implements SourceAdapter {
             }
             log.info("guazi {}: plain download refused ({}), opening it in the browser", id, e.getMessage());
             html = "";
+            refused = true;
         }
         if (GuaziPageParser.hasListing(html) || !renderer.enabled()) {
             return fromPage(html, id, false);
@@ -123,6 +135,12 @@ public class GuaziSourceAdapter implements SourceAdapter {
                 html.length());
         Optional<RenderedPage> rendered = browserLoad(page);
         if (rendered.isEmpty()) {
+            if (refused || html.length() < CHECK_PAGE_MAX_CHARS) {
+                // its check page both ways: guazi blocks the server, the listing is not at fault
+                throw new SourceBlockedException(403, "guazi shows the server its bot check (WAF) instead of the "
+                        + "listing, also in the browser: " + page + " (plain download " + html.length()
+                        + " characters; meanwhile import the page saved in your browser)");
+            }
             throw new BadRequestException("guazi did not show the listing, not even in the browser: " + page
                     + " (see the server log; meanwhile import the page saved in your browser)");
         }
