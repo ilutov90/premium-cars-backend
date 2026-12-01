@@ -11,6 +11,7 @@ import java.net.InetSocketAddress;
 import java.nio.charset.StandardCharsets;
 import java.util.List;
 import java.util.Map;
+import java.util.Optional;
 import java.util.regex.Pattern;
 
 import javax.imageio.ImageIO;
@@ -82,6 +83,22 @@ class PlaywrightPageRendererTest {
     @AfterEach
     void stop() {
         server.stop(0);
+    }
+
+    @Test
+    void testRenderWhen_pageBehindCheck_ownUserAgentWithoutHeadless() {
+        assumeTrue(browserAvailable);
+        server.createContext("/products/x.html", ex -> send(ex, 200, "text/html",
+                ("<html><body><script>document.body.insertAdjacentHTML('beforeend',"
+                        + "'<pre id=ua>' + navigator.userAgent + ' rawData</pre>')</script></body></html>")
+                        .getBytes(StandardCharsets.UTF_8)));
+
+        Optional<PageRenderer.RenderedPage> page = renderer.renderWhen(base + "/products/x.html",
+                Pattern.compile("rawData</pre>"));
+
+        assertThat(page).isPresent();
+        assertThat(page.get().html()).contains("Chrome/").doesNotContain("HeadlessChrome")
+                .doesNotContain("Mozilla/5.0 test");
     }
 
     @Test
