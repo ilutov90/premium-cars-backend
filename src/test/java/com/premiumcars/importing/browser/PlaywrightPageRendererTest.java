@@ -90,7 +90,8 @@ class PlaywrightPageRendererTest {
         assumeTrue(browserAvailable);
         server.createContext("/products/x.html", ex -> send(ex, 200, "text/html",
                 ("<html><body><script>document.body.insertAdjacentHTML('beforeend',"
-                        + "'<pre id=ua>' + navigator.userAgent + ' rawData</pre>')</script></body></html>")
+                        + "'<pre id=ua>' + navigator.userAgent + ' webdriver=' + navigator.webdriver + ' rawData</pre>')"
+                        + "</script></body></html>")
                         .getBytes(StandardCharsets.UTF_8)));
 
         Optional<PageRenderer.RenderedPage> page = renderer.renderWhen(base + "/products/x.html",
@@ -98,7 +99,7 @@ class PlaywrightPageRendererTest {
 
         assertThat(page).isPresent();
         assertThat(page.get().html()).contains("Chrome/").doesNotContain("HeadlessChrome")
-                .doesNotContain("Mozilla/5.0 test");
+                .doesNotContain("Mozilla/5.0 test").contains("webdriver=false");
     }
 
     @Test
