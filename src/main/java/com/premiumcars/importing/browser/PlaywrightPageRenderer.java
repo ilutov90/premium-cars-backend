@@ -108,18 +108,25 @@ public class PlaywrightPageRenderer implements PageRenderer, DisposableBean {
     static final List<String> AUTOMATION_DEFAULTS = List.of("--enable-automation");
 
     /**
+     * The bundled full Chromium. Without a channel, Playwright's headless launch is its "headless shell", a reduced
+     * build that bot checks tell from a visitor's browser (guazi's WAF passed it for one listing, then showed its
+     * "Security Verification", Dec 2026, while Chrome in a window on the laptop went on); the full build runs Chrome's
+     * own headless mode.
+     */
+    static final String FULL_CHROMIUM = "chromium";
+
+    /**
      * The browser for a page behind a bot check: the installed browser of the channel (e.g. "chrome") when set and
-     * present, else the bundled Chromium; in a window unless headless (an admin's laptop, profile worker); without the
-     * switches that mark it as automated ({@link #VISITOR_ARGS}).
+     * present, else the bundled full Chromium ({@link #FULL_CHROMIUM}); in a window unless headless (an admin's
+     * laptop, profile worker); without the switches that mark it as automated ({@link #VISITOR_ARGS}).
      */
     private Browser launchForCheck(Playwright playwright) {
-        if (!checkChannel.isEmpty()) {
-            try {
-                return playwright.chromium().launch(visitorOptions().setChannel(checkChannel));
-            } catch (PlaywrightException e) {
-                log.warn("Browser channel '{}' did not start ({}); using the bundled Chromium", checkChannel,
-                        e.getMessage().lines().findFirst().orElse(""));
-            }
+        String channel = checkChannel.isEmpty() ? FULL_CHROMIUM : checkChannel;
+        try {
+            return playwright.chromium().launch(visitorOptions().setChannel(channel));
+        } catch (PlaywrightException e) {
+            log.warn("Browser channel '{}' did not start ({}); using Playwright's default Chromium", channel,
+                    e.getMessage().lines().findFirst().orElse(""));
         }
         return playwright.chromium().launch(visitorOptions());
     }
@@ -305,6 +312,7 @@ public class PlaywrightPageRenderer implements PageRenderer, DisposableBean {
     private Playwright checkPlaywright;
     private Browser checkBrowser;
     private BrowserContext checkContext;
+    private Page checkPage;
     private long checkLastUse;
     private boolean idleCloserStarted;
 
@@ -336,14 +344,16 @@ public class PlaywrightPageRenderer implements PageRenderer, DisposableBean {
         }
     }
 
-    /** On the check-browser thread: a new tab in the kept browser (its cookies stay); a failed check starts afresh. */
+    /**
+     * On the check-browser thread: the kept browser's one tab goes to the listing, as a visitor clicks from page to
+     * page (its cookies stay, the previous listing is the referrer; a tab per listing, opened and closed, was blocked
+     * sooner); a failed check starts afresh.
+     */
     private Optional<RenderedPage> renderWhenHere(String url, Pattern ready, long timeoutMs) {
         long started = System.currentTimeMillis();
         checkLastUse = started;
-        Page page = null;
         try {
-            page = checkContext().newPage();
-            page.setDefaultTimeout(timeoutMs);
+            Page page = checkPage(timeoutMs);
             Response main = page.navigate(url, new Page.NavigateOptions()
                     .setWaitUntil(WaitUntilState.DOMCONTENTLOADED).setTimeout(timeoutMs));
             long deadline = started + timeoutMs;
@@ -372,15 +382,18 @@ public class PlaywrightPageRenderer implements PageRenderer, DisposableBean {
             closeCheckBrowser();
             return Optional.empty();
         } finally {
-            if (page != null && !page.isClosed()) {
-                try {
-                    page.close();
-                } catch (PlaywrightException e) {
-                    // the browser was closed meanwhile
-                }
-            }
             checkLastUse = System.currentTimeMillis();
         }
+    }
+
+    /** The kept browser's one tab, opened with the browser (and again if it was closed). */
+    private Page checkPage(long timeoutMs) {
+        BrowserContext context = checkContext();
+        if (checkPage == null || checkPage.isClosed()) {
+            checkPage = context.newPage();
+            checkPage.setDefaultTimeout(timeoutMs);
+        }
+        return checkPage;
     }
 
     private BrowserContext checkContext() {
@@ -417,6 +430,7 @@ public class PlaywrightPageRenderer implements PageRenderer, DisposableBean {
             checkPlaywright = null;
             checkBrowser = null;
             checkContext = null;
+            checkPage = null;
         }
     }
 
