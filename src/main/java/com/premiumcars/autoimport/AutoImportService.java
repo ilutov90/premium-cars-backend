@@ -77,7 +77,8 @@ public class AutoImportService {
                     .map(b -> new BrandView(b.code(), b.name(), b.enabled(), b.yearFrom(), b.models(),
                             b.excludedFuels())).toList();
             sources.add(new SourceView(s.source(), s.enabled(), s.filters(), brands,
-                    queues.getOrDefault(s.source().name(), Map.of()), worker.pausedUntil(s.source())));
+                    queues.getOrDefault(s.source().name(), Map.of()), worker.pausedUntil(s.source()),
+                    instance.runsHere(s.source())));
         }
         return new Overview(settings.enabled(), runner.running(), settings.maxMileageKm(), settings.maxPriceEur(),
                 sources,
@@ -324,7 +325,7 @@ public class AutoImportService {
     /** A run now: a dry run any time, a real one only while the main switch and the source are on. */
     public Overview run(CarSource source, boolean dryRun) {
         SourceSettings s = settingsOf(source);
-        requireHere();
+        requireHere(source);
         if (!dryRun && (!settings.enabled() || !s.enabled())) {
             throw new BadRequestException("Turn on the automatic import and " + source + " first");
         }
@@ -342,15 +343,15 @@ public class AutoImportService {
      * Anything that reads a site (a run, the preview, the sites' lists) happens only on the server that runs the
      * automatic import: the other one's address may be the one the sites block.
      */
-    private void requireHere() {
-        if (!instance.enabled()) {
-            throw new BadRequestException("The automatic import runs on another server (app.auto-import.enabled is"
-                    + " false here): use that server's admin panel");
+    private void requireHere(CarSource source) {
+        if (!instance.runsHere(source)) {
+            throw new BadRequestException("The automatic import of " + source + " runs on another server"
+                    + " (app.auto-import.enabled / app.auto-import.sources here): use that server's admin panel");
         }
     }
 
     private SourceSearch search(CarSource source) {
-        requireHere();
+        requireHere(source);
         SourceSearch s = searches.get(source);
         if (s == null) {
             throw new NotFoundException("No automatic import for " + source);

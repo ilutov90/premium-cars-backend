@@ -51,9 +51,10 @@ public final class AutoImportDtos {
      *
      * @param queue       listings per state: QUEUED, IMPORTED, FAILED
      * @param pausedUntil the site refused us (HTTP 403/429): its queue waits until then; null when not paused
+     * @param runsHere    this server imports the site (app.auto-import.sources); false = another server does
      */
     public record SourceView(CarSource source, boolean enabled, SourceFilters filters, List<BrandView> brands,
-                             Map<String, Integer> queue, Instant pausedUntil) {
+                             Map<String, Integer> queue, Instant pausedUntil, boolean runsHere) {
     }
 
     /** @param excludedFuels the whole make's fuel types not imported (no model chosen) */

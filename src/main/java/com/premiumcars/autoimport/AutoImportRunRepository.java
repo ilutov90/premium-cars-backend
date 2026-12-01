@@ -120,11 +120,12 @@ public class AutoImportRunRepository {
     }
 
     /** Runs left RUNNING by a stop of the server. */
-    public void abandonRunning() {
+    public void abandonRunning(CarSource source) {
         jdbc.sql("""
                         UPDATE auto_import_run SET status = 'FAILED', finished_at = now(),
                             message = 'Interrupted (the server restarted)'
-                        WHERE status = 'RUNNING'""")
+                        WHERE status = 'RUNNING' AND source = :source""")
+                .param("source", source.name())
                 .update();
     }
 
