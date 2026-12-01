@@ -87,6 +87,9 @@ public class ImageDownloader {
                     return Optional.of(new DownloadedImage(body, ext));
                 }
                 log.debug("Image {} attempt {}: {}", imageUrl, attempt, problem);
+                if (body.length > MAX_BYTES) {
+                    break; // the same bytes again: the caller tries the next variant (e.g. a scaled-down one)
+                }
             } catch (InterruptedException e) {
                 Thread.currentThread().interrupt();
                 return Optional.empty();

@@ -177,7 +177,8 @@ class GuaziPageParserTest {
     void imageCandidatesTryTheOriginalFirst() {
         assertThat(GuaziPageParser.imageCandidates("https://x.guazistatic-global.com/a.jpg?x-bce-process=image/format,f_jpg"))
                 .containsExactly("https://x.guazistatic-global.com/a.jpg",
-                        "https://x.guazistatic-global.com/a.jpg?x-bce-process=image/format,f_jpg");
+                        "https://x.guazistatic-global.com/a.jpg?x-bce-process=image/format,f_jpg",
+                        "https://x.guazistatic-global.com/a.jpg" + GuaziPageParser.RESIZED);
     }
 
     @Test
