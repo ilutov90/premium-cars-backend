@@ -93,20 +93,33 @@ public class PlaywrightPageRenderer implements PageRenderer {
     }
 
     /**
+     * Chrome's switches that tell a page the browser is driven by a program (navigator.webdriver, the "controlled by
+     * automated test software" bar). guazi agreed (Dec 2026, with the owner) that its listings may be opened by a
+     * browser that looks like a visitor's: its WAF keeps an automated browser on a blank page.
+     */
+    static final List<String> VISITOR_ARGS = List.of("--disable-blink-features=AutomationControlled");
+    static final List<String> AUTOMATION_DEFAULTS = List.of("--enable-automation");
+
+    /**
      * The browser for a page behind a bot check: the installed browser of the channel (e.g. "chrome") when set and
-     * present, else the bundled Chromium; in a window unless headless (an admin's laptop, profile worker).
+     * present, else the bundled Chromium; in a window unless headless (an admin's laptop, profile worker); without the
+     * switches that mark it as automated ({@link #VISITOR_ARGS}).
      */
     private Browser launchForCheck(Playwright playwright) {
         if (!checkChannel.isEmpty()) {
             try {
-                return playwright.chromium().launch(new BrowserType.LaunchOptions()
-                        .setHeadless(checkHeadless).setChannel(checkChannel));
+                return playwright.chromium().launch(visitorOptions().setChannel(checkChannel));
             } catch (PlaywrightException e) {
                 log.warn("Browser channel '{}' did not start ({}); using the bundled Chromium", checkChannel,
                         e.getMessage().lines().findFirst().orElse(""));
             }
         }
-        return playwright.chromium().launch(new BrowserType.LaunchOptions().setHeadless(checkHeadless));
+        return playwright.chromium().launch(visitorOptions());
+    }
+
+    private BrowserType.LaunchOptions visitorOptions() {
+        return new BrowserType.LaunchOptions().setHeadless(checkHeadless).setArgs(VISITOR_ARGS)
+                .setIgnoreDefaultArgs(AUTOMATION_DEFAULTS);
     }
 
     /**
