@@ -118,8 +118,12 @@ public class AutoImportRunner {
 
     @EventListener(ApplicationReadyEvent.class)
     public void abandonInterruptedRuns() {
-        if (instance.enabled()) { // a run marked RUNNING may be the other server's
-            runs.abandonRunning();
+        if (instance.enabled()) { // a run marked RUNNING of a site imported elsewhere is the other server's
+            for (CarSource source : CarSource.values()) {
+                if (instance.runsHere(source)) {
+                    runs.abandonRunning(source);
+                }
+            }
             resumeReprice();
         }
     }
@@ -130,6 +134,9 @@ public class AutoImportRunner {
      */
     void resumeReprice() {
         for (CarSource source : CarSource.values()) {
+            if (!instance.runsHere(source)) {
+                continue;
+            }
             int waiting = listings.repriceCarIds(source).size();
             if (waiting > 0) {
                 repricePending.add(source);
@@ -149,7 +156,7 @@ public class AutoImportRunner {
             return;
         }
         for (SourceSettings s : settings.sources()) {
-            if (s.enabled() && !submit(s.source(), false)) {
+            if (s.enabled() && instance.runsHere(s.source()) && !submit(s.source(), false)) {
                 log.warn("Auto-import {}: the previous run is still going on; tonight's run left out", s.source());
             }
         }
@@ -161,8 +168,8 @@ public class AutoImportRunner {
      * @return false when the source has a run already
      */
     public boolean submit(CarSource source, boolean dryRun) {
-        if (!instance.enabled()) {
-            throw new IllegalStateException("The automatic import does not run on this server");
+        if (!instance.runsHere(source)) {
+            throw new IllegalStateException("The automatic import of " + source + " does not run on this server");
         }
         if (running.putIfAbsent(source, source + (dryRun ? " (dry run)" : "")) != null) {
             return false;

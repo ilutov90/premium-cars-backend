@@ -49,7 +49,7 @@ public class AutowiniNameRepair {
 
     @EventListener(ApplicationReadyEvent.class)
     public void start() {
-        if (enabled && instance.enabled()) {
+        if (enabled && instance.runsHere(CarSource.AUTOWINI)) {
             Thread.ofVirtual().name("autowini-name-repair").start(this::run);
         }
     }

@@ -91,6 +91,7 @@ public class AutoImportWorker {
         for (SourceSettings s : settings.sources()) {
             CarSource source = s.source();
             String reason = !s.enabled() ? "switched off"
+                    : !instance.runsHere(source) ? "imported by another server (app.auto-import.sources)"
                     : paused(source) ? "paused until " + pausedUntil(source) + " (the site refused us)"
                     : runner.running(source) ? "waiting while its run reads the site"
                     : null;

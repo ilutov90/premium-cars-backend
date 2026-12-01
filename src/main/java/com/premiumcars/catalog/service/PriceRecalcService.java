@@ -23,6 +23,7 @@ import org.springframework.stereotype.Service;
 import org.springframework.transaction.PlatformTransactionManager;
 import org.springframework.transaction.support.TransactionTemplate;
 
+import com.premiumcars.autoimport.AutoImportInstance;
 import com.premiumcars.catalog.domain.Car;
 import com.premiumcars.catalog.domain.CarSource;
 import com.premiumcars.catalog.domain.PricingInputs;
@@ -86,9 +87,12 @@ public class PriceRecalcService {
     private volatile boolean busy;
     private volatile boolean stopping;
 
+    private final AutoImportInstance instance;
+
     public PriceRecalcService(CarRepository cars, CarMapper mapper, PricingProfileRepository profiles,
                               PriceRecalcRepository runs, PostedChannels posted, ImportService importService,
-                              PlatformTransactionManager transactions) {
+                              PlatformTransactionManager transactions, AutoImportInstance instance) {
+        this.instance = instance;
         this.cars = cars;
         this.mapper = mapper;
         this.profiles = profiles;
@@ -123,6 +127,9 @@ public class PriceRecalcService {
         }
         boolean resumed = false;
         for (Run r : runs.findRunning()) {
+            if (importedElsewhere(r)) {
+                continue; // the nightly import's recalculation of a site another server imports: its run, not ours
+            }
             if (resumed || !resume(r)) {
                 runs.abandon(r.id());
                 log.info("Price recalculation {} abandoned after the restart: {} of {} cars done", r.id(),
@@ -130,6 +137,18 @@ public class PriceRecalcService {
             } else {
                 resumed = true;
             }
+        }
+    }
+
+    /** A {@value #CHANGED_MODE} run of a site this server does not import (app.auto-import.sources). */
+    private boolean importedElsewhere(Run r) {
+        if (!CHANGED_MODE.equals(r.mode())) {
+            return false;
+        }
+        try {
+            return !instance.runsHere(CarSource.valueOf(r.scope()));
+        } catch (IllegalArgumentException e) {
+            return false;
         }
     }
 
