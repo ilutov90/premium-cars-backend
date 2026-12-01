@@ -9,10 +9,17 @@ import java.util.Map;
 import java.util.Optional;
 import java.util.Set;
 import java.util.TreeMap;
+import java.util.concurrent.ExecutionException;
+import java.util.concurrent.Executors;
+import java.util.concurrent.Future;
+import java.util.concurrent.ScheduledExecutorService;
+import java.util.concurrent.TimeUnit;
+import java.util.concurrent.TimeoutException;
 import java.util.regex.Pattern;
 
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
+import org.springframework.beans.factory.DisposableBean;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.beans.factory.annotation.Value;
 import org.springframework.stereotype.Component;
@@ -35,7 +42,7 @@ import com.premiumcars.config.AppProperties;
  * Calls are serialized: one browser at a time.
  */
 @Component
-public class PlaywrightPageRenderer implements PageRenderer {
+public class PlaywrightPageRenderer implements PageRenderer, DisposableBean {
 
     private static final Logger log = LoggerFactory.getLogger(PlaywrightPageRenderer.class);
 
@@ -285,30 +292,67 @@ public class PlaywrightPageRenderer implements PageRenderer {
         return answered.containsAll(urls);
     }
 
+    /** After this long without a page behind a bot check, its browser is closed (opened again when needed). */
+    static final long CHECK_IDLE_MINUTES = 10;
+
+    // the browser for pages behind a bot check: kept open with its cookies, like a visitor's, so the check is passed
+    // once and not for every listing; used on the check-browser thread only (Playwright is not thread-safe)
+    private final ScheduledExecutorService checkThread = Executors.newSingleThreadScheduledExecutor(r -> {
+        Thread t = new Thread(r, "check-browser");
+        t.setDaemon(true);
+        return t;
+    });
+    private Playwright checkPlaywright;
+    private Browser checkBrowser;
+    private BrowserContext checkContext;
+    private long checkLastUse;
+    private boolean idleCloserStarted;
+
     @Override
-    public synchronized Optional<RenderedPage> renderWhen(String url, Pattern ready) {
+    public Optional<RenderedPage> renderWhen(String url, Pattern ready) {
         if (!enabled()) {
             return Optional.empty();
         }
-        double timeoutMs = props.importer().browser().timeoutSeconds() * 1000.0;
+        long timeoutMs = props.importer().browser().timeoutSeconds() * 1000L;
+        startIdleCloser();
+        Future<Optional<RenderedPage>> page = checkThread.submit(() -> renderWhenHere(url, ready, timeoutMs));
+        try {
+            return page.get(2 * timeoutMs + 30_000, TimeUnit.MILLISECONDS);
+        } catch (InterruptedException e) {
+            Thread.currentThread().interrupt();
+            page.cancel(true);
+            return Optional.empty();
+        } catch (TimeoutException | ExecutionException e) {
+            page.cancel(true);
+            log.warn("Browser rendering failed for {}: {}", url, e.toString());
+            return Optional.empty();
+        }
+    }
+
+    private synchronized void startIdleCloser() {
+        if (!idleCloserStarted) {
+            idleCloserStarted = true;
+            checkThread.scheduleWithFixedDelay(this::closeIdleCheckBrowser, 1, 1, TimeUnit.MINUTES);
+        }
+    }
+
+    /** On the check-browser thread: a new tab in the kept browser (its cookies stay); a failed check starts afresh. */
+    private Optional<RenderedPage> renderWhenHere(String url, Pattern ready, long timeoutMs) {
         long started = System.currentTimeMillis();
-        try (Playwright playwright = Playwright.create()) {
-            Browser browser = launchForCheck(playwright);
-            BrowserContext context = browser.newContext(new Browser.NewContextOptions()
-                    .setUserAgent(ownAgent(browser, checkHeadless))
-                    .setLocale("en-US"));
-            Page page = context.newPage();
+        checkLastUse = started;
+        Page page = null;
+        try {
+            page = checkContext().newPage();
             page.setDefaultTimeout(timeoutMs);
             Response main = page.navigate(url, new Page.NavigateOptions()
                     .setWaitUntil(WaitUntilState.DOMCONTENTLOADED).setTimeout(timeoutMs));
-            long deadline = started + (long) timeoutMs;
+            long deadline = started + timeoutMs;
             String html = "";
             int pages = 0;
             while (System.currentTimeMillis() < deadline) {
                 try {
                     html = page.content();
                     if (ready.matcher(html).find()) {
-                        browser.close();
                         log.info("Rendered {} in {} ms (HTTP {}, ready after {} checks)", url,
                                 System.currentTimeMillis() - started, main == null ? "?" : main.status(), pages);
                         return Optional.of(new RenderedPage(html, List.of()));
@@ -319,14 +363,73 @@ public class PlaywrightPageRenderer implements PageRenderer {
                 pages++;
                 page.waitForTimeout(500);
             }
-            browser.close();
             log.warn("{} did not become ready in {} ms; last page {} characters, title '{}'", url,
                     System.currentTimeMillis() - started, html.length(), titleOf(html));
+            closeCheckBrowser(); // not passed with these cookies: the next listing starts afresh
             return Optional.empty();
         } catch (PlaywrightException e) {
             log.warn("Browser rendering failed for {}: {}", url, e.getMessage());
+            closeCheckBrowser();
             return Optional.empty();
+        } finally {
+            if (page != null && !page.isClosed()) {
+                try {
+                    page.close();
+                } catch (PlaywrightException e) {
+                    // the browser was closed meanwhile
+                }
+            }
+            checkLastUse = System.currentTimeMillis();
         }
+    }
+
+    private BrowserContext checkContext() {
+        if (checkContext != null && checkBrowser != null && checkBrowser.isConnected()) {
+            return checkContext;
+        }
+        closeCheckBrowser();
+        checkPlaywright = Playwright.create();
+        checkBrowser = launchForCheck(checkPlaywright);
+        checkContext = checkBrowser.newContext(new Browser.NewContextOptions()
+                .setUserAgent(ownAgent(checkBrowser, checkHeadless))
+                .setLocale("en-US"));
+        log.info("Browser for pages behind a bot check opened: {} ({})", checkBrowser.version(),
+                checkHeadless ? "headless" : "in a window");
+        return checkContext;
+    }
+
+    private void closeIdleCheckBrowser() {
+        if (checkBrowser != null
+                && System.currentTimeMillis() - checkLastUse > TimeUnit.MINUTES.toMillis(CHECK_IDLE_MINUTES)) {
+            closeCheckBrowser();
+            log.info("Browser for pages behind a bot check closed after {} idle minutes", CHECK_IDLE_MINUTES);
+        }
+    }
+
+    private void closeCheckBrowser() {
+        try {
+            if (checkPlaywright != null) {
+                checkPlaywright.close(); // closes its browser and contexts too
+            }
+        } catch (PlaywrightException e) {
+            // already gone
+        } finally {
+            checkPlaywright = null;
+            checkBrowser = null;
+            checkContext = null;
+        }
+    }
+
+    @Override
+    public void destroy() {
+        try {
+            checkThread.submit(this::closeCheckBrowser).get(30, TimeUnit.SECONDS);
+        } catch (InterruptedException e) {
+            Thread.currentThread().interrupt();
+        } catch (ExecutionException | TimeoutException e) {
+            // shutting down anyway
+        }
+        checkThread.shutdownNow();
     }
 
     private static String titleOf(String html) {
