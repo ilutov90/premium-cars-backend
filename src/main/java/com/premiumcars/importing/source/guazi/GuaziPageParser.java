@@ -417,10 +417,19 @@ public final class GuaziPageParser {
         return List.copyOf(out);
     }
 
-    /** Download variants of a photo: the original (no query) first, then the URL as given. */
+    /**
+     * The CDN's (Baidu BOS) processing that scales a photo to fit 1920 × 1920 as JPEG: some originals are over
+     * 15 MB (camera photos, Dec 2026), more than the download takes, and 1920 px is more than the site shows.
+     */
+    static final String RESIZED = "?x-bce-process=image/resize,m_lfit,w_1920,h_1920/format,f_jpg";
+
+    /**
+     * Download variants of a photo: the original (no query) first, then the URL as given, then the original scaled
+     * down ({@link #RESIZED}) for one too large to download.
+     */
     public static List<String> imageCandidates(String url) {
         String clean = url.split("\\?")[0];
-        return List.copyOf(new LinkedHashSet<>(List.of(clean, url)));
+        return List.copyOf(new LinkedHashSet<>(List.of(clean, url, clean + RESIZED)));
     }
 
     /** "Inspection: grade A; issues: Exterior 6, New Energy 1" for the admin (never shown to customers). */
