@@ -13,6 +13,8 @@ import java.util.regex.Pattern;
 
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
+import org.springframework.beans.factory.annotation.Autowired;
+import org.springframework.beans.factory.annotation.Value;
 import org.springframework.stereotype.Component;
 
 import com.microsoft.playwright.Browser;
@@ -73,9 +75,55 @@ public class PlaywrightPageRenderer implements PageRenderer {
             }""";
 
     private final AppProperties props;
+    /** For {@link #renderWhen} (pages behind a bot check): the same browser as the sites' APIs (BrowserFetch). */
+    private final boolean checkHeadless;
+    private final String checkChannel;
 
     public PlaywrightPageRenderer(AppProperties props) {
+        this(props, true, "");
+    }
+
+    @Autowired
+    public PlaywrightPageRenderer(AppProperties props,
+                                  @Value("${app.importer.browser.fetch-headless:true}") boolean checkHeadless,
+                                  @Value("${app.importer.browser.fetch-channel:}") String checkChannel) {
         this.props = props;
+        this.checkHeadless = checkHeadless;
+        this.checkChannel = checkChannel == null ? "" : checkChannel.trim();
+    }
+
+    /**
+     * The browser for a page behind a bot check: the installed browser of the channel (e.g. "chrome") when set and
+     * present, else the bundled Chromium; in a window unless headless (an admin's laptop, profile worker).
+     */
+    private Browser launchForCheck(Playwright playwright) {
+        if (!checkChannel.isEmpty()) {
+            try {
+                return playwright.chromium().launch(new BrowserType.LaunchOptions()
+                        .setHeadless(checkHeadless).setChannel(checkChannel));
+            } catch (PlaywrightException e) {
+                log.warn("Browser channel '{}' did not start ({}); using the bundled Chromium", checkChannel,
+                        e.getMessage().lines().findFirst().orElse(""));
+            }
+        }
+        return playwright.chromium().launch(new BrowserType.LaunchOptions().setHeadless(checkHeadless));
+    }
+
+    /**
+     * The browser's own user agent, only without "Headless" when headless; null in a window (nothing to change).
+     * Never a fixed one: a user agent that names another version than the browser shows everywhere else is what bot
+     * checks (guazi's WAF, autowini's Akamai) refuse.
+     */
+    static String ownAgent(Browser browser, boolean headless) {
+        if (!headless) {
+            return null;
+        }
+        Page probe = browser.newPage();
+        try {
+            return String.valueOf(probe.evaluate("() => navigator.userAgent")).replace("HeadlessChrome", "Chrome");
+        } finally {
+            probe.close();
+        }
     }
 
     @Override
@@ -232,9 +280,9 @@ public class PlaywrightPageRenderer implements PageRenderer {
         double timeoutMs = props.importer().browser().timeoutSeconds() * 1000.0;
         long started = System.currentTimeMillis();
         try (Playwright playwright = Playwright.create()) {
-            Browser browser = playwright.chromium().launch(new BrowserType.LaunchOptions().setHeadless(true));
+            Browser browser = launchForCheck(playwright);
             BrowserContext context = browser.newContext(new Browser.NewContextOptions()
-                    .setUserAgent(props.importer().userAgent())
+                    .setUserAgent(ownAgent(browser, checkHeadless))
                     .setLocale("en-US"));
             Page page = context.newPage();
             page.setDefaultTimeout(timeoutMs);
