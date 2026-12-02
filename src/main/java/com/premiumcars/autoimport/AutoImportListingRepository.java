@@ -14,6 +14,8 @@ import java.util.Optional;
 import java.util.Set;
 
 import org.springframework.jdbc.core.RowMapper;
+import org.springframework.jdbc.core.namedparam.MapSqlParameterSource;
+import org.springframework.jdbc.core.namedparam.NamedParameterJdbcTemplate;
 import org.springframework.jdbc.core.simple.JdbcClient;
 import org.springframework.stereotype.Repository;
 
@@ -59,9 +61,22 @@ public class AutoImportListingRepository {
             rs.getString("model"));
 
     private final JdbcClient jdbc;
+    private final NamedParameterJdbcTemplate batch;
 
-    public AutoImportListingRepository(JdbcClient jdbc) {
+    public AutoImportListingRepository(JdbcClient jdbc, NamedParameterJdbcTemplate batch) {
         this.jdbc = jdbc;
+        this.batch = batch;
+    }
+
+    /** The source's listings by listing id, in one query (a run's bookkeeping, also over a slow link). */
+    public Map<String, Listing> byId(CarSource source) {
+        Map<String, Listing> out = new HashMap<>();
+        jdbc.sql("SELECT " + COLUMNS + " FROM auto_import_listing WHERE source = :source")
+                .param("source", source.name())
+                .query(MAPPER)
+                .list()
+                .forEach(l -> out.put(l.listingId(), l));
+        return out;
     }
 
     public Optional<Listing> find(CarSource source, String listingId) {
@@ -72,22 +87,40 @@ public class AutoImportListingRepository {
                 .optional();
     }
 
+    /** A new listing of a run, for {@link #insertAll}. */
+    public record NewListing(FoundListing listing, String brandCode, String state, Long carId) {
+    }
+
+    /** A listing a run saw again, for {@link #seenAll}: {@code overPrice} worked out by the caller. */
+    public record SeenListing(FoundListing listing, String brandCode, boolean overPrice) {
+    }
+
+    private static final String INSERT = """
+            INSERT INTO auto_import_listing
+                (source, listing_id, url, brand_code, title, price, state, car_id, mileage_km, model)
+            VALUES (:source, :id, :url, :brand, :title, :price, :state, :carId, :km, :model)""";
+
     public void insert(CarSource source, FoundListing l, String brandCode, String state, Long carId) {
-        jdbc.sql("""
-                        INSERT INTO auto_import_listing
-                            (source, listing_id, url, brand_code, title, price, state, car_id, mileage_km, model)
-                        VALUES (:source, :id, :url, :brand, :title, :price, :state, :carId, :km, :model)""")
-                .param("model", cut(l.model(), 100), Types.VARCHAR)
-                .param("source", source.name())
-                .param("id", l.id())
-                .param("url", l.url())
-                .param("brand", brandCode)
-                .param("title", cut(l.title(), 300), Types.VARCHAR)
-                .param("price", l.price(), Types.NUMERIC)
-                .param("state", state)
-                .param("carId", carId, Types.BIGINT)
-                .param("km", l.mileageKm(), Types.INTEGER)
-                .update();
+        insertAll(source, List.of(new NewListing(l, brandCode, state, carId)));
+    }
+
+    /** {@link #insert} for many listings, in one batch. */
+    public void insertAll(CarSource source, List<NewListing> rows) {
+        if (rows.isEmpty()) {
+            return;
+        }
+        MapSqlParameterSource[] params = rows.stream().map(r -> new MapSqlParameterSource()
+                .addValue("model", cut(r.listing().model(), 100), Types.VARCHAR)
+                .addValue("source", source.name())
+                .addValue("id", r.listing().id())
+                .addValue("url", r.listing().url())
+                .addValue("brand", r.brandCode(), Types.VARCHAR)
+                .addValue("title", cut(r.listing().title(), 300), Types.VARCHAR)
+                .addValue("price", r.listing().price(), Types.NUMERIC)
+                .addValue("state", r.state())
+                .addValue("carId", r.carId(), Types.BIGINT)
+                .addValue("km", r.listing().mileageKm(), Types.INTEGER)).toArray(MapSqlParameterSource[]::new);
+        batch.batchUpdate(INSERT, params);
     }
 
     /**
@@ -97,30 +130,39 @@ public class AutoImportListingRepository {
      * queued. One without a FOB price on its page (NO_PRICE) stays so: it is not read again.
      */
     public void seen(CarSource source, FoundListing l, String brandCode, Integer maxKm, boolean overPrice) {
-        String target = """
-                CASE WHEN :maxKm > 0 AND COALESCE(:km, mileage_km) > :maxKm THEN 'SKIPPED'
-                     WHEN :overPrice THEN 'PRICE_SKIPPED'
-                     ELSE 'QUEUED' END""";
-        jdbc.sql("""
-                        UPDATE auto_import_listing SET
-                            last_seen = now(), missed_passes = 0, brand_code = :brand, title = :title, price = :price,
-                            mileage_km = COALESCE(:km, mileage_km), model = COALESCE(:model, model),
-                            state = CASE
-                                WHEN state IN ('QUEUED', 'SKIPPED', 'PRICE_SKIPPED', 'FAILED') THEN %1$s
-                                ELSE state END,
-                            attempts = CASE WHEN state = 'FAILED' THEN 0 ELSE attempts END,
-                            updated_at = now()
-                        WHERE source = :source AND listing_id = :id""".formatted(target))
-                .param("km", l.mileageKm(), Types.INTEGER)
-                .param("model", cut(l.model(), 100), Types.VARCHAR)
-                .param("maxKm", maxKm == null ? 0 : maxKm)
-                .param("overPrice", overPrice)
-                .param("brand", brandCode)
-                .param("title", cut(l.title(), 300), Types.VARCHAR)
-                .param("price", l.price(), Types.NUMERIC)
-                .param("source", source.name())
-                .param("id", l.id())
-                .update();
+        seenAll(source, List.of(new SeenListing(l, brandCode, overPrice)), maxKm);
+    }
+
+    private static final String SEEN = """
+            UPDATE auto_import_listing SET
+                last_seen = now(), missed_passes = 0, brand_code = :brand, title = :title, price = :price,
+                mileage_km = COALESCE(:km, mileage_km), model = COALESCE(:model, model),
+                state = CASE
+                    WHEN state IN ('QUEUED', 'SKIPPED', 'PRICE_SKIPPED', 'FAILED') THEN
+                        CASE WHEN :maxKm > 0 AND COALESCE(:km, mileage_km) > :maxKm THEN 'SKIPPED'
+                             WHEN :overPrice THEN 'PRICE_SKIPPED'
+                             ELSE 'QUEUED' END
+                    ELSE state END,
+                attempts = CASE WHEN state = 'FAILED' THEN 0 ELSE attempts END,
+                updated_at = now()
+            WHERE source = :source AND listing_id = :id""";
+
+    /** {@link #seen} for many listings, in one batch. */
+    public void seenAll(CarSource source, List<SeenListing> rows, Integer maxKm) {
+        if (rows.isEmpty()) {
+            return;
+        }
+        MapSqlParameterSource[] params = rows.stream().map(r -> new MapSqlParameterSource()
+                .addValue("km", r.listing().mileageKm(), Types.INTEGER)
+                .addValue("model", cut(r.listing().model(), 100), Types.VARCHAR)
+                .addValue("maxKm", maxKm == null ? 0 : maxKm)
+                .addValue("overPrice", r.overPrice())
+                .addValue("brand", r.brandCode(), Types.VARCHAR)
+                .addValue("title", cut(r.listing().title(), 300), Types.VARCHAR)
+                .addValue("price", r.listing().price(), Types.NUMERIC)
+                .addValue("source", source.name())
+                .addValue("id", r.listing().id())).toArray(MapSqlParameterSource[]::new);
+        batch.batchUpdate(SEEN, params);
     }
 
     /** The page showed no FOB price: one more run without it. */
@@ -220,12 +262,19 @@ public class AutoImportListingRepository {
     }
 
     public void missed(CarSource source, String listingId) {
-        jdbc.sql("""
-                        UPDATE auto_import_listing SET missed_passes = missed_passes + 1, updated_at = now()
-                        WHERE source = :source AND listing_id = :id""")
-                .param("source", source.name())
-                .param("id", listingId)
-                .update();
+        missedAll(source, List.of(listingId));
+    }
+
+    /** {@link #missed} for many listings, a thousand per statement. */
+    public void missedAll(CarSource source, List<String> listingIds) {
+        for (int from = 0; from < listingIds.size(); from += 1000) {
+            jdbc.sql("""
+                            UPDATE auto_import_listing SET missed_passes = missed_passes + 1, updated_at = now()
+                            WHERE source = :source AND listing_id IN (:ids)""")
+                    .param("source", source.name())
+                    .param("ids", listingIds.subList(from, Math.min(from + 1000, listingIds.size())))
+                    .update();
+        }
     }
 
     /** A listing row of a car, as a deleted car's statistics need it. */
