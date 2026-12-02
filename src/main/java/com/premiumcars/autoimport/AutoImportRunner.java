@@ -312,11 +312,17 @@ public class AutoImportRunner {
         int unpriced = 0;
         int renamed = 0;
         List<PriceMove> moves = new ArrayList<>();
+        // everything known of the source in two queries and the writes in batches: a laptop worker reaches the
+        // database through a tunnel, where three queries per listing took hours (Dec 2026)
+        Map<String, Listing> knownById = found.isEmpty() ? Map.of() : listings.byId(source);
+        CarLinks links = found.isEmpty() ? CarLinks.NONE : CarLinks.of(cars.links(source));
+        List<AutoImportListingRepository.SeenListing> seenRows = new ArrayList<>();
+        List<AutoImportListingRepository.NewListing> newRows = new ArrayList<>();
         for (FoundListing l : found.values()) {
-            Optional<Listing> known = listings.find(source, l.id());
+            Optional<Listing> known = Optional.ofNullable(knownById.get(l.id()));
             Long carId = known.map(Listing::carId).orElse(null);
-            Optional<Car> car = carId != null ? cars.findById(carId)
-                    : cars.findBySourceUrl(l.url()).or(() -> cars.findBySourceRef(source, l.id()));
+            Optional<CarRepository.CarLink> car = carId != null ? links.byId(carId)
+                    : links.byUrl(l.url()).or(() -> links.byRef(l.id()));
             if (car.isPresent() && known.isPresent()) {
                 PriceMove m = PriceMove.of(l.id(), known.get().price(), l.price());
                 if (m != null) {
@@ -341,22 +347,27 @@ public class AutoImportRunner {
                 continue;
             }
             if (known.isPresent()) {
-                listings.seen(source, l, brandOf.get(l.id()), maxKm, tooDear);
+                seenRows.add(new AutoImportListingRepository.SeenListing(l, brandOf.get(l.id()), tooDear));
             } else if (car.isPresent()) {
-                listings.insert(source, l, brandOf.get(l.id()), AutoImportListingRepository.IMPORTED,
-                        car.get().id());
+                newRows.add(new AutoImportListingRepository.NewListing(l, brandOf.get(l.id()),
+                        AutoImportListingRepository.IMPORTED, car.get().id()));
             } else {
-                listings.insert(source, l, brandOf.get(l.id()), over ? AutoImportListingRepository.SKIPPED
-                        : tooDear ? AutoImportListingRepository.PRICE_SKIPPED : AutoImportListingRepository.QUEUED,
-                        null);
+                newRows.add(new AutoImportListingRepository.NewListing(l, brandOf.get(l.id()),
+                        over ? AutoImportListingRepository.SKIPPED
+                                : tooDear ? AutoImportListingRepository.PRICE_SKIPPED
+                                : AutoImportListingRepository.QUEUED, null));
+            }
+            if (seenRows.size() + newRows.size() >= WRITE_BATCH) {
+                writeListings(source, seenRows, newRows, maxKm);
             }
             // the source's own model (autowini's menu) names the car's, also for cars imported before or by hand
             if (car.isPresent() && l.model() != null && !l.model().isBlank()
-                    && !l.model().trim().equals(car.get().specs().model())
+                    && !l.model().trim().equals(car.get().model())
                     && cars.updateModel(car.get().id(), l.model().trim())) {
                 renamed++;
             }
         }
+        writeListings(source, seenRows, newRows, maxKm);
 
         // gone: missing from a make read whole, or not seen for days in a make the site did not show whole
         Instant staleBefore = Instant.now().minus(Duration.ofDays(STALE_DAYS));
@@ -405,9 +416,10 @@ public class AutoImportRunner {
         } else {
             Set<String> removing = toRemove.stream().map(Listing::listingId).collect(Collectors.toSet());
             int kept = 0;
+            listings.missedAll(source, missing.stream().map(Listing::listingId)
+                    .filter(id -> !removing.contains(id)).toList());
             for (Listing l : missing) {
                 if (!removing.contains(l.listingId())) {
-                    listings.missed(source, l.listingId());
                     continue;
                 }
                 if (l.carId() != null && !deleteGone(runId, source, l.carId(), false)) {
@@ -457,6 +469,54 @@ public class AutoImportRunner {
     }
 
     record ManualCheck(int checked, int gone, int returned, boolean stopped) {
+    }
+
+    /** Listings written per batch by a run's bookkeeping. */
+    static final int WRITE_BATCH = 500;
+
+    private void writeListings(CarSource source, List<AutoImportListingRepository.SeenListing> seenRows,
+                               List<AutoImportListingRepository.NewListing> newRows, Integer maxKm) {
+        listings.seenAll(source, seenRows, maxKm);
+        listings.insertAll(source, newRows);
+        seenRows.clear();
+        newRows.clear();
+    }
+
+    /** A run's cars by id, link and listing id (case ignored), the newest when several. */
+    record CarLinks(Map<Long, CarRepository.CarLink> ids, Map<String, CarRepository.CarLink> urls,
+                    Map<String, CarRepository.CarLink> refs) {
+
+        static final CarLinks NONE = new CarLinks(Map.of(), Map.of(), Map.of());
+
+        /** @param newestFirst as {@link CarRepository#links} gives them */
+        static CarLinks of(List<CarRepository.CarLink> newestFirst) {
+            Map<Long, CarRepository.CarLink> ids = new HashMap<>();
+            Map<String, CarRepository.CarLink> urls = new HashMap<>();
+            Map<String, CarRepository.CarLink> refs = new HashMap<>();
+            for (CarRepository.CarLink c : newestFirst) {
+                ids.put(c.id(), c);
+                if (c.sourceUrl() != null) {
+                    urls.putIfAbsent(c.sourceUrl(), c);
+                }
+                if (c.sourceRef() != null && !c.sourceRef().isBlank()) {
+                    refs.putIfAbsent(c.sourceRef().trim().toLowerCase(java.util.Locale.ROOT), c);
+                }
+            }
+            return new CarLinks(ids, urls, refs);
+        }
+
+        Optional<CarRepository.CarLink> byId(long id) {
+            return Optional.ofNullable(ids.get(id));
+        }
+
+        Optional<CarRepository.CarLink> byUrl(String url) {
+            return url == null ? Optional.empty() : Optional.ofNullable(urls.get(url));
+        }
+
+        Optional<CarRepository.CarLink> byRef(String listingId) {
+            return listingId == null || listingId.isBlank() ? Optional.empty()
+                    : Optional.ofNullable(refs.get(listingId.trim().toLowerCase(java.util.Locale.ROOT)));
+        }
     }
 
     /** A linked car's search price: the one the last run saw and tonight's (both positive). */

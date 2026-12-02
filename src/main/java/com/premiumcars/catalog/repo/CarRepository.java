@@ -141,6 +141,26 @@ public class CarRepository {
                 .update() == 1;
     }
 
+    /** What a run needs of a car to link a listing to it: its id, link, listing id and model. */
+    public record CarLink(long id, String sourceUrl, String sourceRef, String model) {
+    }
+
+    /**
+     * The source's cars and the cars its listings point at, in one query, newest first (a run's bookkeeping, also
+     * over a slow link: not a whole car per listing).
+     */
+    public List<CarLink> links(CarSource source) {
+        return jdbc.sql("""
+                        SELECT id, source_url, source_ref, model FROM car
+                         WHERE source = :source
+                            OR id IN (SELECT car_id FROM auto_import_listing WHERE source = :source AND car_id IS NOT NULL)
+                         ORDER BY id DESC""")
+                .param("source", source.name())
+                .query((rs, n) -> new CarLink(rs.getLong("id"), rs.getString("source_url"),
+                        rs.getString("source_ref"), rs.getString("model")))
+                .list();
+    }
+
     /** A car whose page was read without its names (autowini's layout change of Nov 2026). */
     public record UnnamedCar(long id, String sourceUrl, String model, CarStatus status) {
     }
