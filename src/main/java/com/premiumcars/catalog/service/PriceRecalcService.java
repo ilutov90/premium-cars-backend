@@ -36,6 +36,7 @@ import com.premiumcars.common.NotFoundException;
 import com.premiumcars.common.PageResponse;
 import com.premiumcars.importing.ImportService;
 import com.premiumcars.importing.SourceAdapter;
+import com.premiumcars.pricing.ExchangeRateProvider;
 import com.premiumcars.pricing.PriceBreakdown;
 import com.premiumcars.pricing.PriceProfile;
 import com.premiumcars.pricing.PricingProfile;
@@ -95,11 +96,14 @@ public class PriceRecalcService {
     private volatile boolean stopping;
 
     private final AutoImportInstance instance;
+    private final ExchangeRateProvider rates;
 
     public PriceRecalcService(CarRepository cars, CarMapper mapper, PricingProfileRepository profiles,
                               PriceRecalcRepository runs, PostedChannels posted, ImportService importService,
-                              PlatformTransactionManager transactions, AutoImportInstance instance) {
+                              PlatformTransactionManager transactions, AutoImportInstance instance,
+                              ExchangeRateProvider rates) {
         this.instance = instance;
+        this.rates = rates;
         this.cars = cars;
         this.mapper = mapper;
         this.profiles = profiles;
@@ -247,6 +251,54 @@ public class PriceRecalcService {
      */
     public boolean checksEveryCar(CarSource source) {
         return importService.readsPriceAlone(source);
+    }
+
+    /**
+     * After the nightly import's recalculation of a site whose prices are kept in its own currency (guazi USD,
+     * autotrader.ca CAD): the cars whose kept price at today's rate gives a FOB in euro more than
+     * {@link #CHANGED_MIN_SHARE} away from the FOB of their kept breakdown are recalculated from the kept price
+     * (no listing is read), as a {@value #CHANGED_MODE} recalculation with its own report; null when none or while
+     * another recalculation runs.
+     */
+    public Run recalculateRateDrift(CarSource source, String by, java.util.function.BooleanSupplier goOn) {
+        if (busy) {
+            return null;
+        }
+        List<Long> ids = rateDrifted(cars.keptForeignFobs(source), rates);
+        if (ids.isEmpty()) {
+            log.info("Price check of {}: no car's FOB moved over {} with today's rates", source, CHANGED_MIN_SHARE);
+            return null;
+        }
+        long id = runs.start(source.name(), CHANGED_MODE, by, ids.size(), ids.getLast());
+        log.info("Price recalculation {} for the {} cars of {} whose FOB moved with today's rates", id, ids.size(),
+                source);
+        run(id, ids, Mode.STORED, Counters.ZERO, carId -> { }, 0, goOn, CHANGED_MIN_SHARE);
+        return runs.find(id).orElseThrow();
+    }
+
+    /** The cars whose kept price at today's rate is a FOB more than {@link #CHANGED_MIN_SHARE} from the kept one. */
+    static List<Long> rateDrifted(List<CarRepository.KeptFob> kept, ExchangeRateProvider rates) {
+        Map<String, BigDecimal> today = new java.util.HashMap<>();
+        List<Long> out = new ArrayList<>();
+        for (CarRepository.KeptFob k : kept) {
+            if (k.fobEur() == null || k.fobEur().signum() <= 0) {
+                continue;
+            }
+            BigDecimal rate;
+            try {
+                rate = today.computeIfAbsent(k.sourceCurrency(), rates::eurPerUnit);
+            } catch (RuntimeException e) {
+                continue; // a currency without a rate: its cars stay as they are
+            }
+            if (rate == null || rate.signum() <= 0) {
+                continue;
+            }
+            BigDecimal fob = k.sourcePrice().multiply(rate);
+            if (fob.subtract(k.fobEur()).abs().compareTo(k.fobEur().multiply(CHANGED_MIN_SHARE)) > 0) {
+                out.add(k.id());
+            }
+        }
+        return out;
     }
 
     private void submit(long id, List<Long> ids, Mode mode, Counters from) {
