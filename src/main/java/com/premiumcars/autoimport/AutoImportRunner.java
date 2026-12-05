@@ -460,6 +460,10 @@ public class AutoImportRunner {
         } else {
             listings.markReprice(source, moved);
             int waiting = listings.repriceCarIds(source).size();
+            if (!everyCar) {
+                // prices kept in the site's currency: today's rates are checked against the kept FOB after the queue
+                repricePending.add(source);
+            }
             if (waiting > 0) {
                 repricePending.add(source);
                 notes.add(moved.size() + what + " tonight (" + waiting + " to recalculate): their"
@@ -584,9 +588,24 @@ public class AutoImportRunner {
             return;
         }
         List<Long> ids = listings.repriceCarIds(source);
-        if (ids.isEmpty()) {
-            return;
+        if (!ids.isEmpty()) {
+            recalculateMarked(source, ids);
         }
+        if (!priceRecalc.checksEveryCar(source) && !running(source)) {
+            try {
+                PriceRecalcRepository.Run r = priceRecalc.recalculateRateDrift(source, "auto-import",
+                        () -> !running(source));
+                if (r != null) {
+                    log.info("Auto-import {}: price recalculation {} of the cars whose FOB moved with today's rates:"
+                            + " {} of {}, {} new prices", source, r.id(), r.processed(), r.total(), r.changed());
+                }
+            } catch (RuntimeException e) {
+                log.warn("Auto-import {}: recalculating the prices for today's rates failed", source, e);
+            }
+        }
+    }
+
+    private void recalculateMarked(CarSource source, List<Long> ids) {
         try {
             PriceRecalcRepository.Run r = priceRecalc.recalculateChanged(source, ids, "auto-import",
                     carId -> listings.clearReprice(source, carId), () -> !running(source));

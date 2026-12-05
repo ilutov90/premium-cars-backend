@@ -225,6 +225,26 @@ public class CarRepository {
                 .list();
     }
 
+    /** A car's kept price in a currency other than euro, with the FOB in euro its breakdown was calculated with. */
+    public record KeptFob(long id, java.math.BigDecimal sourcePrice, String sourceCurrency, java.math.BigDecimal fobEur) {
+    }
+
+    /** The site's cars priced in another currency than euro whose kept breakdown has a FOB, by id. */
+    public List<KeptFob> keptForeignFobs(CarSource source) {
+        return jdbc.sql("""
+                        SELECT id, source_price, source_currency,
+                               (price_breakdown ->> 'carPriceEur')::numeric AS fob_eur
+                          FROM car
+                         WHERE source = :source AND source_price > 0
+                           AND source_currency IS NOT NULL AND source_currency <> 'EUR'
+                           AND price_breakdown ->> 'carPriceEur' IS NOT NULL
+                         ORDER BY id""")
+                .param("source", source.name())
+                .query((rs, n) -> new KeptFob(rs.getLong("id"), rs.getBigDecimal("source_price"),
+                        rs.getString("source_currency"), rs.getBigDecimal("fob_eur")))
+                .list();
+    }
+
     /** The largest id of the cars (of one site, or all when null) created up to {@code at}; 0 when none. */
     public long maxIdCreatedBy(CarSource source, java.time.Instant at) {
         Map<String, Object> params = new java.util.HashMap<>(Map.of("at", java.sql.Timestamp.from(at)));
