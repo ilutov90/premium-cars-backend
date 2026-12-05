@@ -35,7 +35,7 @@ import com.premiumcars.common.BadRequestException;
 import com.premiumcars.common.NotFoundException;
 import com.premiumcars.common.PageResponse;
 import com.premiumcars.importing.ImportService;
-import com.premiumcars.importing.ImportedCar;
+import com.premiumcars.importing.SourceAdapter;
 import com.premiumcars.pricing.PriceBreakdown;
 import com.premiumcars.pricing.PriceProfile;
 import com.premiumcars.pricing.PricingProfile;
@@ -60,6 +60,13 @@ public class PriceRecalcService {
      */
     @org.springframework.beans.factory.annotation.Value("${app.background-jobs:true}")
     private boolean backgroundJobs = true;
+
+    /**
+     * How many listings a recalculation reads at once where the site gives a listing's price with one light
+     * request ({@link ImportService#readsPriceAlone}: autowini's item API); the others are read one at a time.
+     */
+    @org.springframework.beans.factory.annotation.Value("${app.price-recalc.parallel:5}")
+    private int parallel = 5;
 
     private static final Logger log = LoggerFactory.getLogger(PriceRecalcService.class);
 
@@ -207,6 +214,11 @@ public class PriceRecalcService {
     public static final String CHANGED_MODE = "CHANGED";
     /** A {@value #CHANGED_MODE} recalculation stops after this many unread listings in a row. */
     static final int CHANGED_MAX_UNREAD = 20;
+    /**
+     * In a {@value #CHANGED_MODE} recalculation a listing's price (in the kept price's currency) that differs from the
+     * kept one by at most this share changes nothing (a rounding or a tiny move of autowini's rate).
+     */
+    static final BigDecimal CHANGED_MIN_SHARE = new BigDecimal("0.01");
 
     /**
      * After an automatic import's run, once that site's new cars are imported (on its import queue's thread: one
@@ -225,8 +237,16 @@ public class PriceRecalcService {
         long id = runs.start(source.name(), CHANGED_MODE, by, ids.size(), ids.getLast());
         log.info("Price recalculation {} for the {} cars of {} whose price changed in the search", id, ids.size(),
                 source);
-        run(id, ids, Mode.SOURCE, Counters.ZERO, done, CHANGED_MAX_UNREAD, goOn);
+        run(id, ids, Mode.SOURCE, Counters.ZERO, done, CHANGED_MAX_UNREAD, goOn, CHANGED_MIN_SHARE);
         return runs.find(id).orElseThrow();
+    }
+
+    /**
+     * Whether the automatic import checks every linked car's price each night against the kept FOB (the site gives a
+     * listing's price with one light request: autowini) rather than only the cars whose search price moved.
+     */
+    public boolean checksEveryCar(CarSource source) {
+        return importService.readsPriceAlone(source);
     }
 
     private void submit(long id, List<Long> ids, Mode mode, Counters from) {
@@ -234,7 +254,7 @@ public class PriceRecalcService {
         try {
             executor.submit(() -> {
                 try {
-                    run(id, ids, mode, from, carId -> { }, 0, () -> true);
+                    run(id, ids, mode, from, carId -> { }, 0, () -> true, BigDecimal.ZERO);
                 } finally {
                     busy = false;
                 }
@@ -313,7 +333,72 @@ public class PriceRecalcService {
      * few cars done since it was saved have no report line, so doing them again changes nothing.
      */
     void run(long runId, List<Long> ids, Mode mode, Counters from) {
-        run(runId, ids, mode, from, carId -> { }, 0, () -> true);
+        run(runId, ids, mode, from, carId -> { }, 0, () -> true, BigDecimal.ZERO);
+    }
+
+    /** What reading a listing gave: its price, or why it could not be read; null = not read. */
+    private record Read(SourceAdapter.ListingPrice price, RuntimeException error) {
+    }
+
+    /**
+     * The chunk's listings read (SOURCE mode): those of sites that give a price alone at the same time, the others
+     * one after another; then one pause.
+     */
+    private Map<Long, Read> readChunk(List<Car> chunk, Mode mode) {
+        Map<Long, Read> out = new java.util.HashMap<>();
+        if (mode != Mode.SOURCE) {
+            return out;
+        }
+        List<Car> readable = chunk.stream()
+                .filter(c -> c.sourceUrl() != null && READABLE.contains(c.source()))
+                .toList();
+        if (readable.isEmpty()) {
+            return out;
+        }
+        List<Car> together = readable.stream().filter(c -> importService.readsPriceAlone(c.source())).toList();
+        if (!together.isEmpty()) {
+            try (ExecutorService pool = Executors.newVirtualThreadPerTaskExecutor()) {
+                Map<Long, java.util.concurrent.Future<Read>> futures = new java.util.LinkedHashMap<>();
+                for (Car c : together) {
+                    futures.put(c.id(), pool.submit(() -> read(c)));
+                }
+                for (var e : futures.entrySet()) {
+                    try {
+                        out.put(e.getKey(), e.getValue().get());
+                    } catch (java.util.concurrent.ExecutionException ex) {
+                        out.put(e.getKey(), new Read(null, new IllegalStateException(ex.getCause())));
+                    } catch (InterruptedException ex) {
+                        Thread.currentThread().interrupt();
+                        throw new IllegalStateException("Interrupted", ex);
+                    }
+                }
+            }
+        }
+        for (Car c : readable) {
+            if (!out.containsKey(c.id())) {
+                out.put(c.id(), read(c));
+            }
+        }
+        pause();
+        return out;
+    }
+
+    private Read read(Car c) {
+        try {
+            return new Read(importService.readPrice(c.sourceUrl()), null);
+        } catch (RuntimeException e) {
+            return new Read(null, e);
+        }
+    }
+
+    /** Cars read at once: {@link #parallel} where the first car's site gives a price alone, otherwise one. */
+    private int chunkSize(List<Long> ids, int from, Mode mode) {
+        if (mode != Mode.SOURCE || parallel <= 1) {
+            return 1;
+        }
+        Car first = cars.findById(ids.get(from)).orElse(null);
+        return first != null && first.source() != null && importService.readsPriceAlone(first.source())
+                ? parallel : 1;
     }
 
     /**
@@ -323,7 +408,7 @@ public class PriceRecalcService {
      * {@code goOn} says no.
      */
     void run(long runId, List<Long> ids, Mode mode, Counters from, java.util.function.LongConsumer onCar,
-             int maxUnreadInRow, java.util.function.BooleanSupplier goOn) {
+             int maxUnreadInRow, java.util.function.BooleanSupplier goOn, BigDecimal minShare) {
         Map<PriceProfile, PricingProfile> byId = profiles.findAll().stream()
                 .collect(Collectors.toMap(PricingProfile::id, Function.identity()));
         Counters done = from;
@@ -331,7 +416,11 @@ public class PriceRecalcService {
         int sinceProgress = 0;
         int unreadInRow = 0;
         try {
-            for (Long carId : ids) {
+            List<Car> chunk = List.of();
+            Map<Long, Read> reads = Map.of();
+            int next = 0;
+            for (int i = 0; i < ids.size(); i++) {
+                Long carId = ids.get(i);
                 if (stopping) {
                     // the server is shutting down: the run stays RUNNING and continues after the restart
                     progress(runId, done, last);
@@ -346,8 +435,15 @@ public class PriceRecalcService {
                     log.info("Price recalculation {} stops: the site's import run started", runId);
                     return;
                 }
-                Car c = cars.findById(carId).orElse(null);
-                Outcome o = c == null ? null : recalculate(c, mode, byId);
+                if (i >= next) {
+                    int size = chunkSize(ids, i, mode);
+                    next = Math.min(ids.size(), i + size);
+                    chunk = ids.subList(i, next).stream().map(id -> cars.findById(id).orElse(null))
+                            .filter(Objects::nonNull).toList();
+                    reads = readChunk(chunk, mode);
+                }
+                Car c = chunk.stream().filter(x -> x.id() == carId).findFirst().orElse(null);
+                Outcome o = c == null ? null : recalculate(c, mode, byId, reads.get(carId), minShare);
                 boolean withItem = o != null && o.item() != null;
                 Counters now = new Counters(done.processed() + 1,
                         done.changed() + (withItem && !Objects.equals(scale(o.item().oldPriceEur()),
@@ -434,33 +530,31 @@ public class PriceRecalcService {
     }
 
     /** The car's new price (reading its listing again in SOURCE mode, outside any transaction); saves nothing. */
-    private Outcome recalculate(Car c, Mode mode, Map<PriceProfile, PricingProfile> byId) {
+    private Outcome recalculate(Car c, Mode mode, Map<PriceProfile, PricingProfile> byId, Read read,
+                                BigDecimal minShare) {
         PricingInputs p = c.pricing();
         BigDecimal oldSource = p.sourcePrice();
         BigDecimal newSource = null;
         String newCurrency = null;
         String note = null;
         boolean unread = false;
-        if (mode == Mode.SOURCE && c.sourceUrl() != null && READABLE.contains(c.source())) {
-            try {
-                ImportedCar now = importService.readListing(c.sourceUrl());
-                if (now.price() != null && now.price().signum() > 0) {
-                    String currency = now.currency() == null ? "EUR" : now.currency();
-                    if (oldSource == null || oldSource.compareTo(now.price()) != 0
-                            || !currency.equals(p.sourceCurrency())) {
-                        p = p.withSourcePrice(now.price(), currency);
-                        newSource = now.price();
-                        newCurrency = currency;
-                    }
-                } else {
-                    unread = true;
-                    note = "The listing shows no price now (sold or an auction?): recalculated from the kept FOB";
-                }
-            } catch (RuntimeException e) {
+        if (read != null) {
+            SourceAdapter.ListingPrice now = read.price();
+            if (read.error() != null) {
                 unread = true;
-                note = "The listing could not be read (" + e.getMessage() + "): recalculated from the kept FOB";
+                note = "The listing could not be read (" + read.error().getMessage()
+                        + "): recalculated from the kept FOB";
+            } else if (now != null && now.price() != null && now.price().signum() > 0) {
+                String currency = now.currency() == null ? "EUR" : now.currency();
+                if (changed(oldSource, p.sourceCurrency(), now.price(), currency, minShare)) {
+                    p = p.withSourcePrice(now.price(), currency);
+                    newSource = now.price();
+                    newCurrency = currency;
+                }
+            } else {
+                unread = true;
+                note = "The listing shows no price now (sold or an auction?): recalculated from the kept FOB";
             }
-            pause();
         }
         PricingProfile profile = p.profile() == null ? null : byId.get(p.profile());
         PriceBreakdown b = mapper.breakdown(p, profile);
@@ -478,6 +572,18 @@ public class PriceRecalcService {
                 c.status().name(), c.source() == null ? null : c.source().name(), c.sourceUrl(), c.totalPriceEur(),
                 total, oldSource, p.sourcePrice(), p.sourceCurrency(), note, new ArrayList<>(posted.of(c.id())));
         return new Outcome(item, fixed, newSource, newCurrency, total, b);
+    }
+
+    /**
+     * Whether the listing's price replaces the kept one: another currency, no kept price, or a difference over
+     * {@code minShare} of the kept price (0 = any difference).
+     */
+    static boolean changed(BigDecimal kept, String keptCurrency, BigDecimal now, String currency, BigDecimal minShare) {
+        if (kept == null || kept.signum() <= 0 || !currency.equals(keptCurrency)) {
+            return true;
+        }
+        BigDecimal diff = now.subtract(kept).abs();
+        return minShare.signum() <= 0 ? diff.signum() != 0 : diff.compareTo(kept.multiply(minShare)) > 0;
     }
 
     private static BigDecimal scale(BigDecimal v) {

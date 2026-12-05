@@ -61,6 +61,27 @@ public interface SourceAdapter {
         return false;
     }
 
+    /** A listing's price alone, read without its page: {@link #priceAlone}. */
+    record ListingPrice(java.math.BigDecimal price, String currency) {
+    }
+
+    /**
+     * True when {@link #priceAlone} can read a listing's price with one light request (autowini's item API), so the
+     * nightly price check reads several listings at once instead of opening each page.
+     */
+    default boolean readsPriceAlone() {
+        return false;
+    }
+
+    /**
+     * The listing's price as an import would take it, without reading its page.
+     *
+     * @return null when not available (then the whole listing is read)
+     */
+    default ListingPrice priceAlone(URI canonicalUrl) {
+        return null;
+    }
+
     /** Referer sent when downloading photos (some CDNs refuse requests without it). */
     default String referer(URI listingUrl) {
         return listingUrl.toString();

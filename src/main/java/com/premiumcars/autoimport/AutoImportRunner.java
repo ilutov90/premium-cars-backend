@@ -312,6 +312,7 @@ public class AutoImportRunner {
         int unpriced = 0;
         int renamed = 0;
         List<PriceMove> moves = new ArrayList<>();
+        Set<String> linked = new LinkedHashSet<>();
         // everything known of the source in two queries and the writes in batches: a laptop worker reaches the
         // database through a tunnel, where three queries per listing took hours (Dec 2026)
         Map<String, Listing> knownById = found.isEmpty() ? Map.of() : listings.byId(source);
@@ -324,6 +325,7 @@ public class AutoImportRunner {
             Optional<CarRepository.CarLink> car = carId != null ? links.byId(carId)
                     : links.byUrl(l.url()).or(() -> links.byRef(l.id()));
             if (car.isPresent() && known.isPresent()) {
+                linked.add(l.id());
                 PriceMove m = PriceMove.of(l.id(), known.get().price(), l.price());
                 if (m != null) {
                     moves.add(m);
@@ -445,18 +447,22 @@ public class AutoImportRunner {
             status = "STOPPED";
         }
 
-        // the linked cars whose price moved in the search: their listing read again and their price recalculated
-        Set<String> moved = movedPrices(moves);
+        // the cars to price again: where the site gives a listing's price with one light request (autowini) every
+        // linked car, compared with its kept FOB (the search price follows exchange rates, so a night-to-night move
+        // misses what builds up); elsewhere the linked cars whose price moved in the search
+        boolean everyCar = priceRecalc.checksEveryCar(source);
+        Set<String> moved = everyCar ? linked : movedPrices(moves);
+        String what = everyCar ? " cars to check against their kept price" : " cars with a changed price";
         if (dryRun) {
             if (!moved.isEmpty()) {
-                notes.add(moved.size() + " cars with a changed price (their prices would be recalculated)");
+                notes.add(moved.size() + what + " (their prices would be recalculated)");
             }
         } else {
             listings.markReprice(source, moved);
             int waiting = listings.repriceCarIds(source).size();
             if (waiting > 0) {
                 repricePending.add(source);
-                notes.add(moved.size() + " cars with a changed price tonight (" + waiting + " to recalculate): their"
+                notes.add(moved.size() + what + " tonight (" + waiting + " to recalculate): their"
                         + " prices are recalculated once the new cars are imported (\"Цени\" report)");
             }
         }
