@@ -179,6 +179,53 @@ public class AutowiniSourceAdapter implements SourceAdapter {
         return file.replaceAll("(?i)(_(320|640|1024|1280|org|orig))?\\.(jpe?g|png|webp|avif)$", "");
     }
 
+    /** autowini's euro rate is asked again after this long (it answers with a TTL of an hour). */
+    static final long RATE_TTL_MS = 30 * 60_000L;
+    private volatile BigDecimal rate;
+    private volatile long rateAt;
+
+    @Override
+    public boolean readsPriceAlone() {
+        return true;
+    }
+
+    /**
+     * The API price in euro as {@link #importFrom} takes it (USD x autowini's own rate, rounded), the rate kept for
+     * {@value #RATE_TTL_MS} ms; USD when the rate cannot be read; null when the API gives no price.
+     */
+    @Override
+    public ListingPrice priceAlone(URI canonicalUrl) {
+        String id = AutowiniPageParser.itemId(canonicalUrl.toString());
+        if (id == null) {
+            return null;
+        }
+        AutowiniClient.ApiPrices api = client.itemPrices(id);
+        if (api == null) {
+            return null;
+        }
+        BigDecimal r = currentRate();
+        return r == null ? new ListingPrice(api.bisPrice(), "USD") : new ListingPrice(euro(api.bisPrice(), r), "EUR");
+    }
+
+    private BigDecimal currentRate() {
+        BigDecimal r = rate;
+        if (r == null || System.currentTimeMillis() - rateAt > RATE_TTL_MS) {
+            synchronized (this) {
+                if (rate == null || System.currentTimeMillis() - rateAt > RATE_TTL_MS) {
+                    BigDecimal fresh = client.usdToEurRate();
+                    if (fresh != null) {
+                        rate = fresh;
+                        rateAt = System.currentTimeMillis();
+                    } else if (rate == null) {
+                        return null;
+                    }
+                }
+                r = rate;
+            }
+        }
+        return r;
+    }
+
     @Override
     public String listingRef(URI canonicalUrl) {
         return AutowiniPageParser.itemId(canonicalUrl.toString());

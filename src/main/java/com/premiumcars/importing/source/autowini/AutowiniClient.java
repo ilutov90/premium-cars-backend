@@ -68,7 +68,7 @@ public class AutowiniClient {
     private final AppProperties props;
     private final CookieManager cookies = new CookieManager(null, CookiePolicy.ACCEPT_ALL);
     private final HttpClient http;
-    private boolean loggedIn;
+    private volatile boolean loggedIn;
 
     public AutowiniClient(AppProperties props) {
         this.props = props;
@@ -133,9 +133,12 @@ public class AutowiniClient {
      * The mobile page's script sends {@code Authorization: Bearer <cookie token>} only when that cookie exists (it
      * does not for this account: the API answers without it) and the selected country from {@code COUNTRY_INFO}.
      *
+     * Not synchronized: the nightly price check asks for several listings at once (the client and its cookie jar
+     * are thread-safe; only the login is one at a time).
+     *
      * @return null when the API gives no price (refused, price hidden for the member, unexpected answer)
      */
-    public synchronized ApiPrices itemPrices(String listingId) {
+    public ApiPrices itemPrices(String listingId) {
         ensureLoggedIn();
         HttpRequest.Builder request = base(V2_API + "/detail/v1/items/" + enc(listingId))
                 .setHeader("Accept", "application/json")
@@ -302,7 +305,7 @@ public class AutowiniClient {
 
     // ---------------------------------------------------------------- login
 
-    private void ensureLoggedIn() {
+    private synchronized void ensureLoggedIn() {
         if (loggedIn) {
             return;
         }

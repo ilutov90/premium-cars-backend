@@ -101,6 +101,32 @@ public class ImportService {
         return adapter.importFrom(adapter.canonicalUrl(url));
     }
 
+    /** Whether the site's listings' prices can be read alone ({@link SourceAdapter#readsPriceAlone}). */
+    public boolean readsPriceAlone(CarSource source) {
+        return adapters.stream().anyMatch(a -> a.source() == source && a.readsPriceAlone());
+    }
+
+    /**
+     * A listing's price read alone where its site can ({@link SourceAdapter#priceAlone}), otherwise from its whole
+     * listing ({@link #readListing}); null price = the listing shows none.
+     */
+    public SourceAdapter.ListingPrice readPrice(String rawUrl) {
+        URI url = normalize(rawUrl);
+        SourceAdapter adapter = adapters.stream()
+                .filter(a -> a.supports(url))
+                .findFirst()
+                .orElseThrow(() -> new BadRequestException("No importer for " + url.getHost()));
+        URI canonical = adapter.canonicalUrl(url);
+        if (adapter.readsPriceAlone()) {
+            SourceAdapter.ListingPrice alone = adapter.priceAlone(canonical);
+            if (alone != null) {
+                return alone;
+            }
+        }
+        ImportedCar car = adapter.importFrom(canonical);
+        return new SourceAdapter.ListingPrice(car.price(), car.currency());
+    }
+
     private ImportResult importFromUrl(String rawUrl, BigDecimal price, String currency, String html, int maxImages,
                                        Integer maxMileageKm) {
         return importFromUrl(rawUrl, price, currency, html, maxImages, maxMileageKm, null);
