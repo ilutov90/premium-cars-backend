@@ -202,7 +202,8 @@ class AutoImportRunnerTest {
         listings.markReprice(CarSource.GUAZI, ids);
 
         assertThat(listings.repriceCarIds(CarSource.GUAZI)).contains(car.id());
-        listings.clearReprice(CarSource.GUAZI, car.id());
+        listings.deleteOfCar(car.id());
+        carService.delete(car.id());
     }
 
     @Test
