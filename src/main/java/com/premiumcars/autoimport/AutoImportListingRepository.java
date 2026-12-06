@@ -520,15 +520,20 @@ public class AutoImportListingRepository {
 
     // ---------------------------------------------------------------- changed prices
 
-    /** These listings' cars get their price recalculated (their search price changed). */
+    /**
+     * These listings' cars get their price recalculated, in chunks of 1000 ids: autowini marks every linked car
+     * (~100 000), past PostgreSQL's 65 535 parameters of one statement (Dec 2026).
+     */
     public void markReprice(CarSource source, Collection<String> listingIds) {
-        if (listingIds.isEmpty()) {
-            return;
+        List<String> ids = List.copyOf(listingIds);
+        for (int from = 0; from < ids.size(); from += 1000) {
+            jdbc.sql("""
+                    UPDATE auto_import_listing SET reprice_since = COALESCE(reprice_since, now())
+                     WHERE source = :source AND listing_id IN (:ids) AND car_id IS NOT NULL""")
+                    .param("source", source.name())
+                    .param("ids", ids.subList(from, Math.min(from + 1000, ids.size())))
+                    .update();
         }
-        jdbc.sql("""
-                UPDATE auto_import_listing SET reprice_since = COALESCE(reprice_since, now())
-                 WHERE source = :source AND listing_id IN (:ids) AND car_id IS NOT NULL""")
-                .param("source", source.name()).param("ids", List.copyOf(listingIds)).update();
     }
 
     /** The cars waiting for their price to be recalculated, by id. */

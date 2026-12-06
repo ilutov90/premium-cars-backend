@@ -187,6 +187,26 @@ class AutoImportRunnerTest {
     }
 
     @Test
+    void testMarkReprice_OverSeventyThousandIds_MarksTheLinkedCar() {
+        var car = carService.createDraft(new ImportedCar("rpm1", null, CarSpecs.builder().title("BYD Seal RPM").build(),
+                new BigDecimal("15000"), "USD", List.of(), List.of()), CarSource.GUAZI, listing("rpm1").url());
+        FakeSearch search = new FakeSearch();
+        search.results.put("1212", List.of(listing("rpm1")));
+        runner.pass(search, GUAZI, false);
+        List<String> ids = new ArrayList<>();
+        for (int i = 0; i < 70_000; i++) {
+            ids.add("none" + i);
+        }
+        ids.add("rpm1");
+
+        listings.markReprice(CarSource.GUAZI, ids);
+
+        assertThat(listings.repriceCarIds(CarSource.GUAZI)).contains(car.id());
+        listings.deleteOfCar(car.id());
+        carService.delete(car.id());
+    }
+
+    @Test
     void runsKeepTheCatalogInStepWithTheSource() {
         // the seeded makes; BYD is 1212, Kia 1292
         assertThat(settings.brands(CarSource.GUAZI)).extracting(Brand::code).contains("1212", "1292", "104012");
