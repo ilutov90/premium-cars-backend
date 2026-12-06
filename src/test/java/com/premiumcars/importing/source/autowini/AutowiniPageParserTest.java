@@ -213,4 +213,24 @@ class AutowiniPageParserTest {
         assertThat(specs.make()).isNull();
         assertThat(specs.title()).isEqualTo("Car");
     }
+
+    @Test
+    void testParse_OdometerTooltipLeftInTheValue_KmNotReadAsMiles() {
+        String html = "<html><body><dl><dt>Odometer Reading</dt><dd>126,062Km (Actual)<a class=\"tip\">!"
+                + "<div class=\"dv2-tip\">\"Actual km\" means the seller confirms the mileage is genuine.</div></a>"
+                + "</dd></dl></body></html>";
+
+        AutowiniPageParser.ParsedPage page = AutowiniPageParser.parse(html, "IC5749053");
+
+        assertThat(AutowiniPageParser.toSpecs(page).mileageKm()).isEqualTo(126_062);
+    }
+
+    @Test
+    void testKm_TextVariants_KmAsShown() {
+        assertThat(AutowiniPageParser.km("116,710Km (Actual)")).isEqualTo(116_710);
+        assertThat(AutowiniPageParser.km("261,192 Km (Actual) the mileage is genuine")).isEqualTo(261_192);
+        assertThat(AutowiniPageParser.km("45000")).isEqualTo(45_000);
+        assertThat(AutowiniPageParser.km("Ask the seller")).isNull();
+        assertThat(AutowiniPageParser.km(null)).isNull();
+    }
 }
