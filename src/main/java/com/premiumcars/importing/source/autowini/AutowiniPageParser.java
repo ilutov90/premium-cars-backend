@@ -99,6 +99,32 @@ public final class AutowiniPageParser {
         return "https://www.autowini.com/Cars/" + itemId + "/cars-detail";
     }
 
+    private static final Pattern KM = Pattern.compile("(\\d[\\d,]*)\\s*km", Pattern.CASE_INSENSITIVE);
+    private static final Pattern FIRST_NUMBER = Pattern.compile("\\d[\\d,]*");
+
+    /**
+     * The odometer in km: autowini shows it in km only ("126,062Km (Actual)"), so the number before "Km" (else the
+     * first number) is taken, never read as miles: its tooltip text ("...the mileage is genuine...") stayed in the
+     * value after a markup change and every car was imported with km x 1.609 (Dec 2026).
+     */
+    static Integer km(String text) {
+        if (text == null) {
+            return null;
+        }
+        Matcher m = KM.matcher(text);
+        Matcher n = FIRST_NUMBER.matcher(text);
+        String digits = m.find() ? m.group(1) : n.find() ? n.group() : null;
+        if (digits == null) {
+            return null;
+        }
+        try {
+            long km = Long.parseLong(digits.replace(",", ""));
+            return km > 2_000_000 ? null : (int) km;
+        } catch (NumberFormatException e) {
+            return null;
+        }
+    }
+
     public static String mobileUrl(String itemId) {
         return "https://m.autowini.com/items/" + itemId;
     }
@@ -250,7 +276,7 @@ public final class AutowiniPageParser {
                 .model(model)
                 .trim(trim)
                 .year(ValueParsers.parseYear(f.get("year")))
-                .mileageKm(ValueParsers.parseMileageKm(f.get("km")))
+                .mileageKm(km(f.get("km")))
                 .fuelType(FuelType.refineByTitle(FuelType.detect(f.get("fuel")), title))
                 .transmission(Transmission.detect(f.get("transmission")))
                 .engineCc(cc != null && cc.intValue() > 100 ? cc.intValue() : null)
