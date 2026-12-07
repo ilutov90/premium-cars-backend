@@ -19,16 +19,18 @@ class PriceRecalcRateDriftTest {
     };
 
     @Test
-    void testRateDrifted_FobMovedOverOnePercent_CarListed() {
-        List<KeptFob> kept = List.of(new KeptFob(1, new BigDecimal("10000"), "USD", new BigDecimal("8800")));
+    void testRateDrifted_FobMovedOverTenEuro_CarListed() {
+        List<KeptFob> kept = List.of(
+                new KeptFob(1, new BigDecimal("10000"), "USD", new BigDecimal("8800")),
+                new KeptFob(2, new BigDecimal("10000"), "USD", new BigDecimal("9189")));
 
-        assertThat(PriceRecalcService.rateDrifted(kept, RATES)).containsExactly(1L);
+        assertThat(PriceRecalcService.rateDrifted(kept, RATES)).containsExactly(1L, 2L);
     }
 
     @Test
-    void testRateDrifted_FobWithinOnePercent_CarLeftAlone() {
+    void testRateDrifted_FobWithinTenEuro_CarLeftAlone() {
         List<KeptFob> kept = List.of(
-                new KeptFob(1, new BigDecimal("10000"), "USD", new BigDecimal("9150")),
+                new KeptFob(1, new BigDecimal("10000"), "USD", new BigDecimal("9190")),
                 new KeptFob(2, new BigDecimal("20000"), "CAD", new BigDecimal("13200")));
 
         assertThat(PriceRecalcService.rateDrifted(kept, RATES)).isEmpty();

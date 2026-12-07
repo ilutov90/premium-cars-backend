@@ -42,4 +42,16 @@ class PriceRecalcChangedTest {
         assertThat(PriceRecalcService.changed(new BigDecimal("30000"), "EUR", new BigDecimal("30000.00"), "EUR",
                 BigDecimal.ZERO)).isFalse();
     }
+
+    @Test
+    void testMinDiffIn_OtherCurrency_TenEuroAtTodaysRate() {
+        com.premiumcars.pricing.ExchangeRateProvider rates = currency -> switch (currency) {
+            case "USD" -> new BigDecimal("0.80");
+            default -> throw new IllegalArgumentException(currency);
+        };
+
+        assertThat(PriceRecalcService.minDiffIn(TEN_EUR, "USD", rates)).isEqualByComparingTo("12.50");
+        assertThat(PriceRecalcService.minDiffIn(TEN_EUR, "EUR", rates)).isEqualByComparingTo("10");
+        assertThat(PriceRecalcService.minDiffIn(TEN_EUR, "XYZ", rates)).isEqualByComparingTo("10");
+    }
 }

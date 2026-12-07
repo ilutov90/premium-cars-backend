@@ -22,7 +22,7 @@ class PriceMoveTest {
                 .mapToObj(i -> move("l" + i, String.valueOf(10000 + i * 1000), String.valueOf((10000 + i * 1000) * 1.012)))
                 .toList();
 
-        assertThat(AutoImportRunner.movedPrices(moves)).isEmpty();
+        assertThat(AutoImportRunner.movedPrices(moves, 1)).isEmpty();
     }
 
     @Test
@@ -32,7 +32,7 @@ class PriceMoveTest {
                 .toList());
         moves.add(move("c", "15000", "14000"));
 
-        assertThat(AutoImportRunner.movedPrices(moves)).containsExactly("c");
+        assertThat(AutoImportRunner.movedPrices(moves, 1)).containsExactly("c");
     }
 
     @Test
@@ -40,15 +40,30 @@ class PriceMoveTest {
         List<PriceMove> moves = List.of(move("a", "10000", "10000"), move("b", "20000", "20200"),
                 move("c", "15000", "15000"));
 
-        assertThat(AutoImportRunner.movedPrices(moves)).containsExactly("b");
-        assertThat(AutoImportRunner.movedPrices(List.of())).isEmpty();
+        assertThat(AutoImportRunner.movedPrices(moves, 1)).containsExactly("b");
+        assertThat(AutoImportRunner.movedPrices(List.of(), 1)).isEmpty();
     }
 
     @Test
     void testMovedPrices_TwoListingsOneChanged_OnlyThatOne() {
         List<PriceMove> moves = List.of(move("a", "15000", "15000"), move("b", "15000", "13900"));
 
-        assertThat(AutoImportRunner.movedPrices(moves)).containsExactly("b");
+        assertThat(AutoImportRunner.movedPrices(moves, 1)).containsExactly("b");
+    }
+
+    @Test
+    void testMovedPrices_TenEuroOrLess_NotChanged() {
+        List<PriceMove> moves = List.of(move("a", "15000", "15010"), move("b", "15000", "15011"),
+                move("c", "20000", "19990"));
+
+        assertThat(AutoImportRunner.movedPrices(moves, 1)).containsExactly("b");
+    }
+
+    @Test
+    void testMovedPrices_UsdPrices_ComparedInEuro() {
+        List<PriceMove> moves = List.of(move("a", "15000", "15011"), move("b", "15000", "15012"));
+
+        assertThat(AutoImportRunner.movedPrices(moves, 0.9)).containsExactly("b");
     }
 
     @Test

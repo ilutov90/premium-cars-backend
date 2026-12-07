@@ -219,13 +219,9 @@ public class PriceRecalcService {
     /** A {@value #CHANGED_MODE} recalculation stops after this many unread listings in a row. */
     static final int CHANGED_MAX_UNREAD = 20;
     /**
-     * In a {@value #CHANGED_MODE} recalculation a listing's price (in the kept price's currency) that differs from the
-     * kept one by at most this share changes nothing (a rounding or a tiny move of autowini's rate).
-     */
-    static final BigDecimal CHANGED_MIN_SHARE = new BigDecimal("0.01");
-    /**
-     * In a {@value #CHANGED_MODE} recalculation that reads the listings, a listing's price (in the kept price's
-     * currency: autowini EUR, guazi USD, autotrader.ca CAD) replaces the kept one when it differs by more than this.
+     * In a {@value #CHANGED_MODE} recalculation, in EUR: a listing's price replaces the kept one when it differs by
+     * more than this (a price in another currency by this amount at today's rate), and the nightly rate check
+     * recalculates a car whose kept price at today's rate gives a FOB more than this from its kept breakdown's.
      */
     static final BigDecimal CHANGED_MIN_DIFF = BigDecimal.TEN;
 
@@ -261,7 +257,7 @@ public class PriceRecalcService {
     /**
      * After the nightly import's recalculation of a site whose prices are kept in its own currency (guazi USD,
      * autotrader.ca CAD): the cars whose kept price at today's rate gives a FOB in euro more than
-     * {@link #CHANGED_MIN_SHARE} away from the FOB of their kept breakdown are recalculated from the kept price
+     * {@link #CHANGED_MIN_DIFF} (EUR) away from the FOB of their kept breakdown are recalculated from the kept price
      * (no listing is read), as a {@value #CHANGED_MODE} recalculation with its own report; null when none or while
      * another recalculation runs.
      */
@@ -271,7 +267,7 @@ public class PriceRecalcService {
         }
         List<Long> ids = rateDrifted(cars.keptForeignFobs(source), rates);
         if (ids.isEmpty()) {
-            log.info("Price check of {}: no car's FOB moved over {} with today's rates", source, CHANGED_MIN_SHARE);
+            log.info("Price check of {}: no car's FOB moved over {} EUR with today's rates", source, CHANGED_MIN_DIFF);
             return null;
         }
         long id = runs.start(source.name(), CHANGED_MODE, by, ids.size(), ids.getLast());
@@ -281,7 +277,7 @@ public class PriceRecalcService {
         return runs.find(id).orElseThrow();
     }
 
-    /** The cars whose kept price at today's rate is a FOB more than {@link #CHANGED_MIN_SHARE} from the kept one. */
+    /** The cars whose kept price at today's rate is a FOB more than {@link #CHANGED_MIN_DIFF} EUR from the kept one. */
     static List<Long> rateDrifted(List<CarRepository.KeptFob> kept, ExchangeRateProvider rates) {
         Map<String, BigDecimal> today = new java.util.HashMap<>();
         List<Long> out = new ArrayList<>();
@@ -299,7 +295,7 @@ public class PriceRecalcService {
                 continue;
             }
             BigDecimal fob = k.sourcePrice().multiply(rate);
-            if (fob.subtract(k.fobEur()).abs().compareTo(k.fobEur().multiply(CHANGED_MIN_SHARE)) > 0) {
+            if (fob.subtract(k.fobEur()).abs().compareTo(CHANGED_MIN_DIFF) > 0) {
                 out.add(k.id());
             }
         }
@@ -603,7 +599,7 @@ public class PriceRecalcService {
                         + "): recalculated from the kept FOB";
             } else if (now != null && now.price() != null && now.price().signum() > 0) {
                 String currency = now.currency() == null ? "EUR" : now.currency();
-                if (changed(oldSource, p.sourceCurrency(), now.price(), currency, minDiff)) {
+                if (changed(oldSource, p.sourceCurrency(), now.price(), currency, minDiffIn(minDiff, currency, rates))) {
                     p = p.withSourcePrice(now.price(), currency);
                     newSource = now.price();
                     newCurrency = currency;
@@ -629,6 +625,23 @@ public class PriceRecalcService {
                 c.status().name(), c.source() == null ? null : c.source().name(), c.sourceUrl(), c.totalPriceEur(),
                 total, oldSource, p.sourcePrice(), p.sourceCurrency(), note, new ArrayList<>(posted.of(c.id())));
         return new Outcome(item, fixed, newSource, newCurrency, total, b);
+    }
+
+    /**
+     * The minimum difference {@code minEur} (EUR) in the price's currency at today's rate; with no rate, in EUR as it
+     * is.
+     */
+    static BigDecimal minDiffIn(BigDecimal minEur, String currency, ExchangeRateProvider rates) {
+        if (minEur.signum() <= 0 || "EUR".equalsIgnoreCase(currency)) {
+            return minEur;
+        }
+        try {
+            BigDecimal rate = rates.eurPerUnit(currency);
+            return rate == null || rate.signum() <= 0 ? minEur
+                    : minEur.divide(rate, 2, java.math.RoundingMode.HALF_UP);
+        } catch (RuntimeException e) {
+            return minEur;
+        }
     }
 
     /**
