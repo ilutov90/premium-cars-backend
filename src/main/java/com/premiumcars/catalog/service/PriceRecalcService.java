@@ -66,8 +66,8 @@ public class PriceRecalcService {
      * How many listings a recalculation reads at once where the site gives a listing's price with one light
      * request ({@link ImportService#readsPriceAlone}: autowini's item API); the others are read one at a time.
      */
-    @org.springframework.beans.factory.annotation.Value("${app.price-recalc.parallel:5}")
-    private int parallel = 5;
+    @org.springframework.beans.factory.annotation.Value("${app.price-recalc.parallel:10}")
+    private int parallel = 10;
 
     private static final Logger log = LoggerFactory.getLogger(PriceRecalcService.class);
 
@@ -223,6 +223,11 @@ public class PriceRecalcService {
      * kept one by at most this share changes nothing (a rounding or a tiny move of autowini's rate).
      */
     static final BigDecimal CHANGED_MIN_SHARE = new BigDecimal("0.01");
+    /**
+     * In a {@value #CHANGED_MODE} recalculation that reads the listings, a listing's price (in the kept price's
+     * currency: autowini EUR, guazi USD, autotrader.ca CAD) replaces the kept one when it differs by more than this.
+     */
+    static final BigDecimal CHANGED_MIN_DIFF = BigDecimal.TEN;
 
     /**
      * After an automatic import's run, once that site's new cars are imported (on its import queue's thread: one
@@ -241,7 +246,7 @@ public class PriceRecalcService {
         long id = runs.start(source.name(), CHANGED_MODE, by, ids.size(), ids.getLast());
         log.info("Price recalculation {} for the {} cars of {} whose price changed in the search", id, ids.size(),
                 source);
-        run(id, ids, Mode.SOURCE, Counters.ZERO, done, CHANGED_MAX_UNREAD, goOn, CHANGED_MIN_SHARE);
+        run(id, ids, Mode.SOURCE, Counters.ZERO, done, CHANGED_MAX_UNREAD, goOn, CHANGED_MIN_DIFF);
         return runs.find(id).orElseThrow();
     }
 
@@ -272,7 +277,7 @@ public class PriceRecalcService {
         long id = runs.start(source.name(), CHANGED_MODE, by, ids.size(), ids.getLast());
         log.info("Price recalculation {} for the {} cars of {} whose FOB moved with today's rates", id, ids.size(),
                 source);
-        run(id, ids, Mode.STORED, Counters.ZERO, carId -> { }, 0, goOn, CHANGED_MIN_SHARE);
+        run(id, ids, Mode.STORED, Counters.ZERO, carId -> { }, 0, goOn, BigDecimal.ZERO);
         return runs.find(id).orElseThrow();
     }
 
@@ -460,7 +465,7 @@ public class PriceRecalcService {
      * {@code goOn} says no.
      */
     void run(long runId, List<Long> ids, Mode mode, Counters from, java.util.function.LongConsumer onCar,
-             int maxUnreadInRow, java.util.function.BooleanSupplier goOn, BigDecimal minShare) {
+             int maxUnreadInRow, java.util.function.BooleanSupplier goOn, BigDecimal minDiff) {
         Map<PriceProfile, PricingProfile> byId = profiles.findAll().stream()
                 .collect(Collectors.toMap(PricingProfile::id, Function.identity()));
         Counters done = from;
@@ -495,7 +500,7 @@ public class PriceRecalcService {
                     reads = readChunk(chunk, mode);
                 }
                 Car c = chunk.stream().filter(x -> x.id() == carId).findFirst().orElse(null);
-                Outcome o = c == null ? null : recalculate(c, mode, byId, reads.get(carId), minShare);
+                Outcome o = c == null ? null : recalculate(c, mode, byId, reads.get(carId), minDiff);
                 boolean withItem = o != null && o.item() != null;
                 Counters now = new Counters(done.processed() + 1,
                         done.changed() + (withItem && !Objects.equals(scale(o.item().oldPriceEur()),
@@ -583,7 +588,7 @@ public class PriceRecalcService {
 
     /** The car's new price (reading its listing again in SOURCE mode, outside any transaction); saves nothing. */
     private Outcome recalculate(Car c, Mode mode, Map<PriceProfile, PricingProfile> byId, Read read,
-                                BigDecimal minShare) {
+                                BigDecimal minDiff) {
         PricingInputs p = c.pricing();
         BigDecimal oldSource = p.sourcePrice();
         BigDecimal newSource = null;
@@ -598,7 +603,7 @@ public class PriceRecalcService {
                         + "): recalculated from the kept FOB";
             } else if (now != null && now.price() != null && now.price().signum() > 0) {
                 String currency = now.currency() == null ? "EUR" : now.currency();
-                if (changed(oldSource, p.sourceCurrency(), now.price(), currency, minShare)) {
+                if (changed(oldSource, p.sourceCurrency(), now.price(), currency, minDiff)) {
                     p = p.withSourcePrice(now.price(), currency);
                     newSource = now.price();
                     newCurrency = currency;
@@ -628,14 +633,14 @@ public class PriceRecalcService {
 
     /**
      * Whether the listing's price replaces the kept one: another currency, no kept price, or a difference over
-     * {@code minShare} of the kept price (0 = any difference).
+     * {@code minDiff} in the price's currency (0 = any difference).
      */
-    static boolean changed(BigDecimal kept, String keptCurrency, BigDecimal now, String currency, BigDecimal minShare) {
+    static boolean changed(BigDecimal kept, String keptCurrency, BigDecimal now, String currency, BigDecimal minDiff) {
         if (kept == null || kept.signum() <= 0 || !currency.equals(keptCurrency)) {
             return true;
         }
         BigDecimal diff = now.subtract(kept).abs();
-        return minShare.signum() <= 0 ? diff.signum() != 0 : diff.compareTo(kept.multiply(minShare)) > 0;
+        return minDiff.signum() <= 0 ? diff.signum() != 0 : diff.compareTo(minDiff) > 0;
     }
 
     private static BigDecimal scale(BigDecimal v) {
