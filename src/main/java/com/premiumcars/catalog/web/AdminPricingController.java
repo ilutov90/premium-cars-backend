@@ -67,13 +67,17 @@ public class AdminPricingController {
         return recalc.recent();
     }
 
-    /** A recalculation's report: kind CHANGED / FAILED (none = both), only the cars posted somewhere. */
+    /**
+     * A recalculation's report: kind CHANGED / FAILED / FIXED (none = CHANGED and FAILED), only the cars posted
+     * somewhere, only one car by its id (the site's "Обява №").
+     */
     @GetMapping("/recalculations/{id}/items")
     public PageResponse<Item> recalculationItems(@PathVariable long id, @RequestParam(required = false) String kind,
                                                  @RequestParam(defaultValue = "false") boolean posted,
+                                                 @RequestParam(required = false) Long carId,
                                                  @RequestParam(defaultValue = "0") int page,
                                                  @RequestParam(defaultValue = "50") int size) {
-        return recalc.items(id, kind, posted, page, size);
+        return recalc.items(id, kind, posted, carId, page, size);
     }
 
     @DeleteMapping("/recalculations/{id}")
