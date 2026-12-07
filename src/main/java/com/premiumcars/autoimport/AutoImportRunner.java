@@ -451,7 +451,7 @@ public class AutoImportRunner {
         // linked car, compared with its kept FOB (the search price follows exchange rates, so a night-to-night move
         // misses what builds up); elsewhere the linked cars whose price moved in the search
         boolean everyCar = priceRecalc.checksEveryCar(source);
-        Set<String> moved = everyCar ? linked : movedPrices(moves);
+        Set<String> moved = everyCar ? linked : movedPrices(moves, eurPerUnit(PriceLimit.currency(source)));
         String what = everyCar ? " cars to check against their kept price" : " cars with a changed price";
         if (dryRun) {
             if (!moved.isEmpty()) {
@@ -542,17 +542,17 @@ public class AutoImportRunner {
         }
     }
 
-    /** A price that moved by more than this share, besides the run's typical move, changed. */
-    static final double PRICE_MOVE = 0.005;
+    /** A price that moved by more than this many euro, besides the run's typical move, changed. */
+    static final double PRICE_MOVE_EUR = 10;
     /** The run's typical move counts from this many linked listings on. */
     static final int TYPICAL_MOVE_FROM = 10;
 
     /**
-     * The listings whose price changed: moved by more than {@value #PRICE_MOVE} besides the typical move of all the
-     * run's linked listings (their median ratio). autowini's search prices follow an exchange rate and all move a
-     * little from day to day; such a move alone changes no car.
+     * The listings whose price changed: moved by more than {@value #PRICE_MOVE_EUR} EUR (search prices at
+     * {@code eurPerUnit}) besides the typical move of all the run's linked listings (their median ratio): search
+     * prices that follow an exchange rate all move a little from day to day; such a move alone changes no car.
      */
-    static Set<String> movedPrices(List<PriceMove> moves) {
+    static Set<String> movedPrices(List<PriceMove> moves, double eurPerUnit) {
         if (moves.isEmpty()) {
             return Set.of();
         }
@@ -563,11 +563,21 @@ public class AutoImportRunner {
                 : n % 2 == 1 ? ratios[n / 2] : (ratios[n / 2 - 1] + ratios[n / 2]) / 2;
         Set<String> out = new LinkedHashSet<>();
         for (PriceMove m : moves) {
-            if (Math.abs(m.ratio() / median - 1) > PRICE_MOVE) {
+            double expected = m.before().doubleValue() * median;
+            if (Math.abs(m.now().doubleValue() - expected) * eurPerUnit > PRICE_MOVE_EUR) {
                 out.add(m.listingId());
             }
         }
         return out;
+    }
+
+    /** EUR per unit of the search's currency today; 1 when unknown. */
+    private double eurPerUnit(String currency) {
+        try {
+            return priceLimit.eur(BigDecimal.ONE, currency).doubleValue();
+        } catch (RuntimeException e) {
+            return 1;
+        }
     }
 
     /** The sources whose run (or a restart) left cars to recalculate, for their import queue once it is empty. */
