@@ -1082,6 +1082,11 @@ class JdbcRepositoriesTest {
                     .satisfies(i -> assertThat(i.posted()).extracting(p -> p.network()).containsExactly("MOBILE_BG"));
             assertThat(priceRecalc.items(run.id(), null, false, 0, 50).items())
                     .noneMatch(i -> Long.valueOf(handPriced.id()).equals(i.carId())); // its final price did not change
+            assertThat(priceRecalc.items(run.id(), "CHANGED", false, posted.id(), 0, 50).items())
+                    .extracting(i -> i.carId()).containsExactly(posted.id());
+            assertThat(priceRecalc.items(run.id(), "CHANGED", false, handPriced.id(), 0, 50).totalItems()).isZero();
+            assertThat(priceRecalc.items(run.id(), "FIXED", false, handPriced.id(), 0, 50).items())
+                    .extracting(i -> i.carId()).containsExactly(handPriced.id());
         } finally {
             carService.updatePricingProfile(PriceProfile.AUTOWINI, original);
             carService.delete(posted.id());

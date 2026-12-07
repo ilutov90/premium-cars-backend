@@ -207,22 +207,23 @@ public class PriceRecalcRepository {
      *
      * @param kind   CHANGED, FAILED or null for both
      * @param posted only the cars posted somewhere
+     * @param carId  only this car (the site's "Обява №"), null for all
      */
-    public List<Item> items(long runId, String kind, boolean posted, int page, int size) {
-        return jdbc.sql("SELECT * FROM price_recalc_item WHERE run_id = :run" + itemFilter(kind, posted)
+    public List<Item> items(long runId, String kind, boolean posted, Long carId, int page, int size) {
+        return jdbc.sql("SELECT * FROM price_recalc_item WHERE run_id = :run" + itemFilter(kind, posted, carId)
                         + " ORDER BY (posted <> '[]'::jsonb) DESC, title, id LIMIT :limit OFFSET :offset")
                 .param("run", runId)
-                .params(kind == null ? java.util.Map.of() : java.util.Map.of("kind", kind))
+                .params(itemParams(kind, carId))
                 .param("limit", size)
                 .param("offset", page * size)
                 .query(itemMapper)
                 .list();
     }
 
-    public long countItems(long runId, String kind, boolean posted) {
-        return jdbc.sql("SELECT count(*) FROM price_recalc_item WHERE run_id = :run" + itemFilter(kind, posted))
+    public long countItems(long runId, String kind, boolean posted, Long carId) {
+        return jdbc.sql("SELECT count(*) FROM price_recalc_item WHERE run_id = :run" + itemFilter(kind, posted, carId))
                 .param("run", runId)
-                .params(kind == null ? java.util.Map.of() : java.util.Map.of("kind", kind))
+                .params(itemParams(kind, carId))
                 .query(Long.class)
                 .single();
     }
@@ -241,9 +242,21 @@ public class PriceRecalcRepository {
                 .list();
     }
 
-    /** Fixed fragments only; the kind is a parameter. */
-    private static String itemFilter(String kind, boolean posted) {
-        return (kind == null ? "" : " AND kind = :kind") + (posted ? " AND posted <> '[]'::jsonb" : "");
+    /** Fixed fragments only; the kind and the car are parameters. */
+    private static String itemFilter(String kind, boolean posted, Long carId) {
+        return (kind == null ? "" : " AND kind = :kind") + (posted ? " AND posted <> '[]'::jsonb" : "")
+                + (carId == null ? "" : " AND car_id = :carId");
+    }
+
+    private static java.util.Map<String, Object> itemParams(String kind, Long carId) {
+        java.util.Map<String, Object> params = new java.util.HashMap<>();
+        if (kind != null) {
+            params.put("kind", kind);
+        }
+        if (carId != null) {
+            params.put("carId", carId);
+        }
+        return params;
     }
 
     public boolean delete(long id) {

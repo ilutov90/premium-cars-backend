@@ -323,6 +323,11 @@ public class PriceRecalcService {
     }
 
     public PageResponse<Item> items(long runId, String kind, boolean onlyPosted, int page, int size) {
+        return items(runId, kind, onlyPosted, null, page, size);
+    }
+
+    /** A run's report, only the car {@code carId} (the site's "Обява №") when given. */
+    public PageResponse<Item> items(long runId, String kind, boolean onlyPosted, Long carId, int page, int size) {
         Run run = runs.find(runId).orElseThrow(() -> new NotFoundException("No recalculation " + runId));
         int p = Math.max(page, 0);
         int s = Math.min(Math.max(size, 1), 200);
@@ -331,10 +336,10 @@ public class PriceRecalcService {
             throw new BadRequestException("Unknown kind: " + kind);
         }
         if ("FIXED".equals(k)) {
-            return fixedPriceItems(run, onlyPosted, p, s);
+            return fixedPriceItems(run, onlyPosted, carId, p, s);
         }
-        return PageResponse.of(runs.items(runId, k, onlyPosted, p, s), p, s,
-                runs.countItems(runId, k, onlyPosted), Function.identity());
+        return PageResponse.of(runs.items(runId, k, onlyPosted, carId, p, s), p, s,
+                runs.countItems(runId, k, onlyPosted, carId), Function.identity());
     }
 
     /**
@@ -342,8 +347,11 @@ public class PriceRecalcService {
      * it), as they are now, the posted ones first. {@code oldPriceEur} is what today's formula would give,
      * {@code newPriceEur} the price set by hand. There are few such cars, so they are read whole and paged here.
      */
-    private PageResponse<Item> fixedPriceItems(Run run, boolean onlyPosted, int page, int size) {
+    private PageResponse<Item> fixedPriceItems(Run run, boolean onlyPosted, Long carId, int page, int size) {
         List<Long> ids = runs.fixedPriceCarIds(run.scope());
+        if (carId != null) {
+            ids = ids.contains(carId) ? List.of(carId) : List.of();
+        }
         Map<Long, List<PostedChannels.Post>> posts = posted.of(ids);
         Map<PriceProfile, PricingProfile> byId = profiles.findAll().stream()
                 .collect(Collectors.toMap(PricingProfile::id, Function.identity()));
