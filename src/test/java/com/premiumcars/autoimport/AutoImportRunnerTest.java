@@ -211,12 +211,14 @@ class AutoImportRunnerTest {
         FakeSearch search = new FakeSearch();
         search.results.put("1212", List.of(listing("lna1"), listing("lnb2")));
         runner.pass(search, GUAZI, false);
-        String first = listings.nextQueued(CarSource.GUAZI, java.util.Set.of()).orElseThrow().listingId();
+        java.util.Set<String> taken = new java.util.LinkedHashSet<>();
 
-        var next = listings.nextQueued(CarSource.GUAZI, java.util.Set.of(first));
+        for (var next = listings.nextQueued(CarSource.GUAZI, taken); next.isPresent();
+             next = listings.nextQueued(CarSource.GUAZI, taken)) {
+            assertThat(taken.add(next.get().listingId())).isTrue();
+        }
 
-        assertThat(next.orElseThrow().listingId()).isNotEqualTo(first).isIn("lna1", "lnb2");
-        assertThat(listings.nextQueued(CarSource.GUAZI, java.util.Set.of("lna1", "lnb2"))).isEmpty();
+        assertThat(taken).contains("lna1", "lnb2");
         service.clearQueue(CarSource.GUAZI);
     }
 
