@@ -207,6 +207,27 @@ class AutoImportRunnerTest {
     }
 
     @Test
+    void testNextQueued_ListingTakenByAnotherLane_GivesTheNextOne() {
+        FakeSearch search = new FakeSearch();
+        search.results.put("1212", List.of(listing("lna1"), listing("lnb2")));
+        runner.pass(search, GUAZI, false);
+        String first = listings.nextQueued(CarSource.GUAZI, java.util.Set.of()).orElseThrow().listingId();
+
+        var next = listings.nextQueued(CarSource.GUAZI, java.util.Set.of(first));
+
+        assertThat(next.orElseThrow().listingId()).isNotEqualTo(first).isIn("lna1", "lnb2");
+        assertThat(listings.nextQueued(CarSource.GUAZI, java.util.Set.of("lna1", "lnb2"))).isEmpty();
+        service.clearQueue(CarSource.GUAZI);
+    }
+
+    @Test
+    void testLanes_Autowini_SeveralOthersOne() {
+        assertThat(worker.lanes(CarSource.AUTOWINI)).isEqualTo(3);
+        assertThat(worker.lanes(CarSource.GUAZI)).isEqualTo(1);
+        assertThat(worker.lanes(CarSource.AUTOTRADER_CA)).isEqualTo(1);
+    }
+
+    @Test
     void runsKeepTheCatalogInStepWithTheSource() {
         // the seeded makes; BYD is 1212, Kia 1292
         assertThat(settings.brands(CarSource.GUAZI)).extracting(Brand::code).contains("1212", "1292", "104012");

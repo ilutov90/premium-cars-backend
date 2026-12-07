@@ -90,8 +90,11 @@ public class AutowiniClient {
     public record Listing(String html, boolean mobile) {
     }
 
-    /** HTML of a listing page, logged in. Falls back to the mobile site when the desktop one answers 403. */
-    public synchronized Listing fetchListing(String desktopUrl, String mobileUrl) {
+    /**
+     * HTML of a listing page, logged in. Falls back to the mobile site when the desktop one answers 403. Not
+     * synchronized: the import queue reads several autowini listings at once (only the login is one at a time).
+     */
+    public Listing fetchListing(String desktopUrl, String mobileUrl) {
         ensureLoggedIn();
         Page page = get(desktopUrl);
         log.info("autowini listing {}: HTTP {}", desktopUrl, page.status());
@@ -103,8 +106,7 @@ public class AutowiniClient {
         }
         if (looksLikeLogin(page)) {
             log.info("autowini session expired, logging in again");
-            loggedIn = false;
-            ensureLoggedIn();
+            relogin();
             page = get(desktopUrl);
             mobile = false;
         }
@@ -304,6 +306,12 @@ public class AutowiniClient {
     }
 
     // ---------------------------------------------------------------- login
+
+    /** Logs in again once for the lanes that found the session expired at the same time. */
+    private synchronized void relogin() {
+        loggedIn = false;
+        ensureLoggedIn();
+    }
 
     private synchronized void ensureLoggedIn() {
         if (loggedIn) {
