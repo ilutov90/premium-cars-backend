@@ -369,6 +369,19 @@ public class AutoImportListingRepository {
                 .optional();
     }
 
+    /** The source's next queued listing, leaving out those being imported now ({@code taken}). */
+    public Optional<Listing> nextQueued(CarSource source, Collection<String> taken) {
+        if (taken.isEmpty()) {
+            return nextQueued(List.of(source));
+        }
+        return jdbc.sql("SELECT " + COLUMNS + " FROM auto_import_listing WHERE state = 'QUEUED' AND source = :source"
+                        + " AND listing_id NOT IN (:taken) ORDER BY first_seen, listing_id LIMIT 1")
+                .param("source", source.name())
+                .param("taken", List.copyOf(taken))
+                .query(MAPPER)
+                .optional();
+    }
+
     public void imported(CarSource source, String listingId, long carId, String note) {
         jdbc.sql("""
                         UPDATE auto_import_listing SET state = 'IMPORTED', car_id = :carId, last_error = :note,

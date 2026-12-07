@@ -28,7 +28,8 @@ import com.premiumcars.importing.NoPriceException;
 import com.premiumcars.importing.SourceBlockedException;
 
 /**
- * Imports the queued listings, each source's queue on its own thread (one listing at a time per source), with the
+ * Imports the queued listings, each source's queue on its own thread (one listing at a time per source; autowini in
+ * {@code app.auto-import.autowini-parallel} lanes at once, each with a listing of its own), with the
  * same code as an import by hand but {@value #MAX_PHOTOS} photos, and publishes each car. A car without photos stays a
  * draft; a listing without a FOB price is not saved and never read again (NO_PRICE); one over the mileage limit or
  * the highest price
@@ -58,8 +59,16 @@ public class AutoImportWorker {
     private final Set<CarSource> busy = ConcurrentHashMap.newKeySet();
     /** A source that refused us (HTTP 403/429): its queue waits until then. */
     private final Map<CarSource, Instant> pausedUntil = new ConcurrentHashMap<>();
-    /** The listing each source's queue is importing now, for the stuck-listing report. */
-    private final Map<CarSource, Current> current = new ConcurrentHashMap<>();
+    /** The listings each source's queue is importing now (one per lane), for the stuck-listing report. */
+    private final Map<CarSource, Map<Integer, Current>> current = new ConcurrentHashMap<>();
+    /** The listings being imported now, so two lanes of a source never take the same one. */
+    private final Set<String> inFlight = ConcurrentHashMap.newKeySet();
+    /**
+     * Listings of autowini imported at the same time (its lanes); the other sites one at a time (guazi's browser has
+     * one tab, autotrader.ca is small).
+     */
+    @org.springframework.beans.factory.annotation.Value("${app.auto-import.autowini-parallel:3}")
+    private int autowiniParallel = 3;
     /** Why each source's queue was last left alone, logged when it changes (so a silent queue says why). */
     private final Map<CarSource, String> idleReason = new ConcurrentHashMap<>();
 
@@ -109,7 +118,7 @@ public class AutoImportWorker {
                     Thread t = new Thread(r, "auto-import-worker-" + x.name().toLowerCase(java.util.Locale.ROOT));
                     t.setDaemon(true);
                     return t;
-                })).submit(() -> drain(source));
+                })).submit(() -> drainLanes(source));
             } catch (RuntimeException e) {
                 busy.remove(source);
                 throw e;
@@ -117,26 +126,51 @@ public class AutoImportWorker {
         }
     }
 
-    /** Imports the source's queue one listing at a time until it is empty or the source is turned off. */
-    void drain(CarSource source) {
+    /** Lanes importing the source's queue at the same time: {@link #autowiniParallel} for autowini, else one. */
+    int lanes(CarSource source) {
+        return source == CarSource.AUTOWINI ? Math.max(1, autowiniParallel) : 1;
+    }
+
+    /**
+     * Imports the source's queue in {@link #lanes} lanes, each one listing at a time, until it is empty or the source
+     * is turned off; then, once the queue is empty, the prices of the run's changed cars.
+     */
+    void drainLanes(CarSource source) {
         try {
-            // one thing at a time per site: while the source's run reads its search, its queue waits
-            while (settings.enabled() && settings.source(source).map(SourceSettings::enabled).orElse(false)
-                    && !paused(source) && !runner.running(source)) {
-                Optional<Listing> next = listings.nextQueued(List.of(source));
-                if (next.isEmpty()) {
-                    // the new cars are in: now the prices that changed in the run's search (once per run)
-                    runner.recalculateChangedAfterQueue(source);
-                    break;
-                }
-                current.put(source, new Current(next.get().listingId(), Instant.now(), Thread.currentThread(),
-                        new boolean[1]));
+            int n = lanes(source);
+            boolean emptied;
+            if (n == 1) {
+                emptied = drain(source, 0);
+            } else {
+                List<java.util.concurrent.Future<Boolean>> lanes = new java.util.ArrayList<>();
+                ExecutorService pool = Executors.newFixedThreadPool(n, r -> {
+                    Thread t = new Thread(r, "auto-import-worker-" + source.name().toLowerCase(java.util.Locale.ROOT)
+                            + "-lane");
+                    t.setDaemon(true);
+                    return t;
+                });
                 try {
-                    importOne(next.get());
+                    for (int i = 0; i < n; i++) {
+                        int lane = i;
+                        lanes.add(pool.submit(() -> drain(source, lane)));
+                        if (i < n - 1) {
+                            Thread.sleep(instance.queuePause().toMillis()); // the lanes start apart
+                        }
+                    }
+                    emptied = false;
+                    for (var f : lanes) {
+                        emptied |= f.get();
+                    }
+                } catch (java.util.concurrent.ExecutionException e) {
+                    log.warn("Auto-import {} queue lane stopped: {}", source, e.getCause().toString());
+                    emptied = false;
                 } finally {
-                    current.remove(source);
+                    pool.shutdownNow();
                 }
-                Thread.sleep(instance.queuePause().toMillis()); // between two listings of one site
+            }
+            if (emptied && listings.nextQueued(List.of(source)).isEmpty()) {
+                // the new cars are in: now the prices that changed in the run's search (once per run)
+                runner.recalculateChangedAfterQueue(source);
             }
         } catch (InterruptedException e) {
             Thread.currentThread().interrupt();
@@ -145,6 +179,45 @@ public class AutoImportWorker {
         } finally {
             busy.remove(source);
         }
+    }
+
+    /** One lane: the next listing no other lane imports, one at a time; true when it found the queue empty. */
+    boolean drain(CarSource source, int lane) throws InterruptedException {
+        // one thing at a time per site: while the source's run reads its search, its queue waits
+        while (settings.enabled() && settings.source(source).map(SourceSettings::enabled).orElse(false)
+                && !paused(source) && !runner.running(source)) {
+            Listing next = claim(source);
+            if (next == null) {
+                return true;
+            }
+            current.computeIfAbsent(source, x -> new ConcurrentHashMap<>()).put(lane,
+                    new Current(next.listingId(), Instant.now(), Thread.currentThread(), new boolean[1]));
+            try {
+                importOne(next);
+            } finally {
+                current.getOrDefault(source, Map.of()).remove(lane);
+                inFlight.remove(key(next.source(), next.listingId()));
+            }
+            Thread.sleep(instance.queuePause().toMillis()); // between two listings of a lane
+        }
+        return false;
+    }
+
+    /** The next queued listing of the source that no lane imports now (marked as taken); null when none. */
+    private synchronized Listing claim(CarSource source) {
+        Set<String> taken = new java.util.HashSet<>();
+        for (String k : inFlight) {
+            if (k.startsWith(source.name() + "|")) {
+                taken.add(k.substring(source.name().length() + 1));
+            }
+        }
+        Optional<Listing> next = listings.nextQueued(source, taken);
+        next.ifPresent(l -> inFlight.add(key(source, l.listingId())));
+        return next.orElse(null);
+    }
+
+    private static String key(CarSource source, String listingId) {
+        return source.name() + "|" + listingId;
     }
 
     private void noteIdle(CarSource source, String reason) {
@@ -158,8 +231,13 @@ public class AutoImportWorker {
 
     /** Logs once per listing, with its thread's stack, a listing imported for longer than {@link #STUCK_AFTER}. */
     void reportIfStuck(CarSource source) {
-        Current c = current.get(source);
-        if (c == null || c.reported()[0] || Duration.between(c.since(), Instant.now()).compareTo(STUCK_AFTER) < 0) {
+        for (Current c : current.getOrDefault(source, Map.of()).values()) {
+            reportIfStuck(source, c);
+        }
+    }
+
+    private void reportIfStuck(CarSource source, Current c) {
+        if (c.reported()[0] || Duration.between(c.since(), Instant.now()).compareTo(STUCK_AFTER) < 0) {
             return;
         }
         c.reported()[0] = true;
