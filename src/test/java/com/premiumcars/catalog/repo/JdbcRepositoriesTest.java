@@ -76,6 +76,7 @@ import com.premiumcars.social.SocialPost;
 import com.premiumcars.social.SocialPostRepository;
 import com.premiumcars.social.SocialPublisher;
 import com.premiumcars.social.TemplateKey;
+import com.premiumcars.pricing.ExtraSeaModel;
 import com.premiumcars.pricing.PriceProfile;
 import com.premiumcars.pricing.PricingProfile;
 
@@ -1040,7 +1041,42 @@ class JdbcRepositoriesTest {
 
     private static PricingProfile withSeaAndMarkup(PricingProfile p, String sea, String markupLow) {
         return new PricingProfile(null, new BigDecimal(sea), p.landTransport(), p.commission(), p.dutyVatPct(),
-                p.dutyBrackets(), new BigDecimal(markupLow), p.markupHigh(), p.markupThreshold(), null);
+                p.dutyBrackets(), new BigDecimal(markupLow), p.markupHigh(), p.markupThreshold(), p.extraSeaFreight(),
+                p.extraSeaModels(), null);
+    }
+
+    @Test
+    void testUpdatePricingProfile_ExtraSeaModels_ChosenCarsPayIt() {
+        PricingProfile original = carService.pricingProfiles().stream()
+                .filter(p -> p.id() == PriceProfile.AUTOWINI).findFirst().orElseThrow();
+        var santaFe = carService.createDraft(new ImportedCar("IXS1", null, CarSpecs.builder().title("Hyundai Santa Fe")
+                .make("Hyundai").model("Santa Fe").build(), new BigDecimal("15700"), "EUR", List.of(), List.of()),
+                CarSource.AUTOWINI, "https://www.autowini.com/test/" + UUID.randomUUID());
+        try {
+            PricingProfile chosen = new PricingProfile(null, original.seaFreight(), original.landTransport(),
+                    original.commission(), original.dutyVatPct(), original.dutyBrackets(), original.markupLow(),
+                    original.markupHigh(), original.markupThreshold(), new BigDecimal("800"),
+                    List.of(new ExtraSeaModel("HY", "Hyundai", "Santa-Fe"), new ExtraSeaModel(null, "HYUNDAI", "santa-fe"),
+                            new ExtraSeaModel(null, "Kia", null)), null);
+            PricingProfile saved = carService.updatePricingProfile(PriceProfile.AUTOWINI, chosen);
+            assertThat(saved.extraSeaFreight()).isEqualByComparingTo("800");
+            assertThat(saved.extraSeaModels()).containsExactly(new ExtraSeaModel("HY", "Hyundai", "Santa-Fe"),
+                    new ExtraSeaModel(null, "Kia", null));
+
+            var before = carService.getAdmin(santaFe.id()).price().totalEur();
+            var after = carService.recalculatePrice(santaFe.id()).price();
+            assertThat(after.extraSeaFreightEur()).isEqualByComparingTo("800");
+            assertThat(after.totalEur()).isEqualByComparingTo(before.add(new BigDecimal("800")));
+
+            var current = carService.getAdmin(santaFe.id());
+            var tucson = carService.update(santaFe.id(), new CarUpdateRequest(
+                    current.specs().toBuilder().model("Tucson").build(), current.pricing()));
+            assertThat(tucson.price().totalEur()).isEqualByComparingTo(before);
+            assertThat(tucson.price().extraSeaFreightEur()).isNull();
+        } finally {
+            carService.updatePricingProfile(PriceProfile.AUTOWINI, original);
+            carService.delete(santaFe.id());
+        }
     }
 
     @Test

@@ -102,14 +102,22 @@ public class CarMapper {
 
     /**
      * Price breakdown from today's rates, the current profile and the car's corrections; null when there is no
-     * price at all. Used when a price is (re)calculated; the admin panel shows the kept one.
+     * price at all. Used when a price is (re)calculated; the admin panel shows the kept one. The car's make and
+     * model decide the formula's extra sea freight.
      */
-    public PriceBreakdown breakdown(PricingInputs p) {
+    public PriceBreakdown breakdown(PricingInputs p, CarSpecs specs) {
         PricingProfile profile = p.profile() == null ? null : profiles.find(p.profile()).orElse(null);
-        return breakdown(p, profile);
+        return breakdown(p, profile, specs);
     }
 
-    public PriceBreakdown breakdown(PricingInputs p, PricingProfile profile) {
-        return priceCalculator.calculate(p.sourcePrice(), p.sourceCurrency(), profile, p.profitEur(), p.fixedTotalEur());
+    public PriceBreakdown breakdown(PricingInputs p, PricingProfile profile, CarSpecs specs) {
+        return priceCalculator.calculate(p.sourcePrice(), p.sourceCurrency(), profile, p.profitEur(), p.fixedTotalEur(),
+                specs == null ? null : specs.make(), specs == null ? null : specs.model());
+    }
+
+    /** Whether the car's make and model pay its formula's extra sea freight (changing them changes the price). */
+    public boolean paysExtraSea(PricingInputs p, CarSpecs specs) {
+        PricingProfile profile = p.profile() == null ? null : profiles.find(p.profile()).orElse(null);
+        return profile != null && specs != null && profile.extraSeaFreightFor(specs.make(), specs.model()).signum() > 0;
     }
 }

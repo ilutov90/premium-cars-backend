@@ -11,6 +11,7 @@ import org.springframework.stereotype.Component;
  *
  * <pre>
  *   FOB in EUR   = source price * exchange rate
+ *   sea freight  = the formula's, + its extra sea freight for the chosen makes / models
  *   duty and VAT = the formula's table row for the FOB (autowini), or duty/VAT % of (FOB + sea freight)
  *   markup       = markup low up to the threshold FOB, markup high above it
  *   final price  = FOB + sea freight + land transport + commission + duty and VAT + markup
@@ -33,16 +34,30 @@ public class PriceCalculator {
 
     /** The formula alone (no per-car corrections). @return null when the source price or the profile is unknown */
     public PriceBreakdown calculate(BigDecimal sourcePrice, String sourceCurrency, PricingProfile profile) {
-        return calculate(sourcePrice, sourceCurrency, profile, null, null);
+        return calculate(sourcePrice, sourceCurrency, profile, null, null, BigDecimal.ZERO);
+    }
+
+    /** As below, without an extra sea freight. */
+    public PriceBreakdown calculate(BigDecimal sourcePrice, String sourceCurrency, PricingProfile profile,
+                                    BigDecimal profitOverride, BigDecimal fixedTotal) {
+        return calculate(sourcePrice, sourceCurrency, profile, profitOverride, fixedTotal, BigDecimal.ZERO);
+    }
+
+    /** As below, for a car of this make and model (the formula's extra sea freight when it is one of its models). */
+    public PriceBreakdown calculate(BigDecimal sourcePrice, String sourceCurrency, PricingProfile profile,
+                                    BigDecimal profitOverride, BigDecimal fixedTotal, String make, String model) {
+        return calculate(sourcePrice, sourceCurrency, profile, profitOverride, fixedTotal,
+                profile == null ? BigDecimal.ZERO : profile.extraSeaFreightFor(make, model));
     }
 
     /**
      * @param profitOverride markup for this car instead of the profile's (null = the profile's)
      * @param fixedTotal     final price set by hand (null = calculated); used even when nothing can be calculated
+     * @param extraSea       the car's extra sea freight (0 = none), added to the formula's sea freight
      * @return null when nothing can be calculated and no price was set by hand
      */
     public PriceBreakdown calculate(BigDecimal sourcePrice, String sourceCurrency, PricingProfile profile,
-                                    BigDecimal profitOverride, BigDecimal fixedTotal) {
+                                    BigDecimal profitOverride, BigDecimal fixedTotal, BigDecimal extraSea) {
         BigDecimal fixed = fixedTotal == null ? null : whole(fixedTotal);
         if (sourcePrice == null || profile == null) {
             if (fixed == null) {
@@ -51,28 +66,31 @@ public class PriceCalculator {
             return new PriceBreakdown(profile == null ? null : profile.id(), sourcePrice, sourceCurrency, null, null,
                     null, null, null, null, null, null, null, profitOverride == null ? null : round(profitOverride),
                     profitOverride != null, null, fixed, true, null, null, null, null, null, null, null, null, null,
-                    null, null, null);
+                    null, null, null, null);
         }
         String currency = sourceCurrency == null ? "EUR" : sourceCurrency;
         BigDecimal rate = rates.eurPerUnit(currency);
         BigDecimal fob = round(sourcePrice.multiply(rate));
         BigDecimal markup = profitOverride == null ? markup(fob, profile) : profitOverride;
 
+        BigDecimal extra = extraSea == null || extraSea.signum() <= 0 ? null : round(extraSea);
+        BigDecimal sea = extra == null ? profile.seaFreight() : profile.seaFreight().add(extra);
+
         DutyBracket row = bracket(fob, profile.dutyBrackets());
         boolean table = row != null;
         BigDecimal dutyVat = table ? round(row.dutyVat())
-                : round(fob.add(profile.seaFreight()).multiply(profile.dutyVatPct()).divide(HUNDRED));
-        BigDecimal calculated = whole(fob.add(profile.seaFreight()).add(profile.landTransport())
+                : round(fob.add(sea).multiply(profile.dutyVatPct()).divide(HUNDRED));
+        BigDecimal calculated = whole(fob.add(sea).add(profile.landTransport())
                 .add(profile.commission()).add(dutyVat).add(markup));
 
         boolean own = profitOverride != null;
-        return new PriceBreakdown(profile.id(), sourcePrice, currency, fob, round(profile.seaFreight()),
+        return new PriceBreakdown(profile.id(), sourcePrice, currency, fob, round(sea),
                 round(profile.landTransport()), round(profile.commission()),
                 table ? null : plain(profile.dutyVatPct()), dutyVat, null, null, null, round(markup), own,
                 calculated, fixed == null ? calculated : fixed, fixed != null, rate, null, null, null, null, null,
                 null, own ? null : round(profile.markupLow()), own ? null : round(profile.markupHigh()),
                 own ? null : round(profile.markupThreshold()), table,
-                table && row.fobUpTo() != null ? round(row.fobUpTo()) : null);
+                table && row.fobUpTo() != null ? round(row.fobUpTo()) : null, extra);
     }
 
     /**

@@ -39,7 +39,7 @@ class PriceCalculatorTest {
     private static PricingProfile profile(PriceProfile id, String sea, String dutyVat, List<DutyBracket> table) {
         return new PricingProfile(id, new BigDecimal(sea), new BigDecimal("1600"), new BigDecimal("500"),
                 new BigDecimal(dutyVat), table, new BigDecimal("1000"), new BigDecimal("1500"),
-                new BigDecimal("25000"), null);
+                new BigDecimal("25000"), null, null, null);
     }
 
     @Test
@@ -181,7 +181,7 @@ class PriceCalculatorTest {
         var canada = new PriceCalculator(currency -> "CAD".equals(currency) ? new BigDecimal("0.66") : BigDecimal.ONE);
         var profile = new PricingProfile(PriceProfile.AUTOTRADER_CA, new BigDecimal("1500"), new BigDecimal("1600"),
                 new BigDecimal("500"), new BigDecimal("20"), List.of(), new BigDecimal("1000"),
-                new BigDecimal("1500"), new BigDecimal("25000"), null);
+                new BigDecimal("1500"), new BigDecimal("25000"), null, null, null);
 
         PriceBreakdown b = canada.calculate(new BigDecimal("20000"), "CAD", profile);
 
@@ -189,5 +189,68 @@ class PriceCalculatorTest {
         assertThat(b.carPriceEur()).isEqualByComparingTo("13200");
         assertThat(b.dutyVatEur()).isEqualByComparingTo("2940");
         assertThat(b.totalEur()).isEqualByComparingTo("20740");
+    }
+
+    private static PricingProfile withExtraSea(PricingProfile p, String amount, List<ExtraSeaModel> models) {
+        return new PricingProfile(p.id(), p.seaFreight(), p.landTransport(), p.commission(), p.dutyVatPct(),
+                p.dutyBrackets(), p.markupLow(), p.markupHigh(), p.markupThreshold(), new BigDecimal(amount), models,
+                null);
+    }
+
+    @Test
+    void testCalculate_ChosenModel_AddsExtraSeaFreight() {
+        var korea = withExtraSea(KOREA, "800", List.of(new ExtraSeaModel("HY", "Hyundai", "Santa Fe")));
+
+        PriceBreakdown b = calculator.calculate(new BigDecimal("15700"), "EUR", korea, null, null, "HYUNDAI",
+                "Santa-Fe");
+
+        assertThat(b.extraSeaFreightEur()).isEqualByComparingTo("800");
+        assertThat(b.seaFreightEur()).isEqualByComparingTo("2000");
+        assertThat(b.dutyVatEur()).isEqualByComparingTo("2680");
+        assertThat(b.totalEur()).isEqualByComparingTo("23480");
+    }
+
+    @Test
+    void testCalculate_OtherModel_NoExtraSeaFreight() {
+        var korea = withExtraSea(KOREA, "800", List.of(new ExtraSeaModel("HY", "Hyundai", "Santa Fe")));
+
+        PriceBreakdown b = calculator.calculate(new BigDecimal("15700"), "EUR", korea, null, null, "Hyundai",
+                "Tucson");
+
+        assertThat(b.extraSeaFreightEur()).isNull();
+        assertThat(b.seaFreightEur()).isEqualByComparingTo("1200");
+        assertThat(b.totalEur()).isEqualByComparingTo("22680");
+    }
+
+    @Test
+    void testCalculate_WholeMakeWithPercent_ExtraInSeaFreightAndDutyBase() {
+        var china = withExtraSea(CHINA, "800", List.of(new ExtraSeaModel(null, "BYD", null)));
+
+        PriceBreakdown b = calculator.calculate(new BigDecimal("21450"), "EUR", china, null, null, "BYD", "Seal");
+
+        assertThat(b.seaFreightEur()).isEqualByComparingTo("2800");
+        assertThat(b.dutyVatEur()).isEqualByComparingTo("4850");
+        assertThat(b.totalEur()).isEqualByComparingTo("32200");
+    }
+
+    @Test
+    void testExtraSeaFreightFor_NoAmountOrNoMatch_Zero() {
+        var none = withExtraSea(KOREA, "0", List.of(new ExtraSeaModel(null, "Kia", null)));
+        var kia = withExtraSea(KOREA, "800", List.of(new ExtraSeaModel(null, "Kia", null)));
+
+        assertThat(none.extraSeaFreightFor("Kia", "K5")).isZero();
+        assertThat(kia.extraSeaFreightFor("Kia", "K5")).isEqualByComparingTo("800");
+        assertThat(kia.extraSeaFreightFor("Hyundai", "K5")).isZero();
+        assertThat(kia.extraSeaFreightFor(null, null)).isZero();
+    }
+
+    @Test
+    void testMatches_CaseSpacesAndDashes_Ignored() {
+        var model = new ExtraSeaModel(" ", " Mercedes-Benz ", "GLE Class");
+
+        assertThat(model.brandCode()).isNull();
+        assertThat(model.matches("mercedes benz", "GLE-class")).isTrue();
+        assertThat(model.matches("Mercedes-Benz", "GLC Class")).isFalse();
+        assertThat(model.matches("Mercedes-Benz", null)).isFalse();
     }
 }

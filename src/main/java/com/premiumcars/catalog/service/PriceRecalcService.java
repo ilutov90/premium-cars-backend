@@ -369,7 +369,7 @@ public class PriceRecalcService {
             PricingInputs formula = new PricingInputs(p.sourcePrice(), p.sourceCurrency(), p.profile(), p.profitEur(),
                     null);
             PriceBreakdown b = formula.profile() == null ? null
-                    : mapper.breakdown(formula, byId.get(formula.profile()));
+                    : mapper.breakdown(formula, byId.get(formula.profile()), c.specs());
             all.add(new Item(0, c.id(), "FIXED", c.specs().title(), c.slug(), c.status().name(),
                     c.source() == null ? null : c.source().name(), c.sourceUrl(), b == null ? null : b.totalEur(),
                     p.fixedTotalEur(), p.sourcePrice(), p.sourcePrice(), p.sourceCurrency(),
@@ -618,7 +618,7 @@ public class PriceRecalcService {
             }
         }
         PricingProfile profile = p.profile() == null ? null : byId.get(p.profile());
-        PriceBreakdown b = mapper.breakdown(p, profile);
+        PriceBreakdown b = mapper.breakdown(p, profile, c.specs());
         BigDecimal total = b == null ? null : b.totalEur();
         boolean fixed = p.fixedTotalEur() != null;
         boolean priceChanged = !Objects.equals(scale(c.totalPriceEur()), scale(total));

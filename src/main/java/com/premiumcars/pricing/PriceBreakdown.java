@@ -29,6 +29,8 @@ import java.math.BigDecimal;
  *                           the markup was set for this car, or before 027)
  * @param dutyVatTable       duty and VAT came from the formula's table (since 030)
  * @param dutyVatFobUpToEur  the table row used ("FOB up to"); null for the open row above all
+ * @param extraSeaFreightEur the extra sea freight of the car's make / model, already in {@code seaFreightEur}
+ *                           (null when none; since 055)
  */
 public record PriceBreakdown(
         PriceProfile profile,
@@ -59,7 +61,8 @@ public record PriceBreakdown(
         BigDecimal markupHighEur,
         BigDecimal markupThresholdEur,
         Boolean dutyVatTable,
-        BigDecimal dutyVatFobUpToEur
+        BigDecimal dutyVatFobUpToEur,
+        BigDecimal extraSeaFreightEur
 ) {
 
     /** The same breakdown with another final price. */
@@ -68,6 +71,6 @@ public record PriceBreakdown(
                 commissionEur, dutyVatPct, dutyVatEur, baseCostsEur, steps, stepCostsEur, profitEur,
                 profitOverridden, calculatedTotalEur, total, fixedTotal, eurPerUnit, profitPct, profitMinEur, stepEur,
                 stepBaseEur, stepFromEur, stepPct, markupLowEur, markupHighEur, markupThresholdEur, dutyVatTable,
-                dutyVatFobUpToEur);
+                dutyVatFobUpToEur, extraSeaFreightEur);
     }
 }
