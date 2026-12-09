@@ -128,7 +128,7 @@ public class CarService {
         }
         List<Car> older = cars.findWithoutPriceBreakdown();
         for (Car c : older) {
-            PriceBreakdown b = mapper.breakdown(c.pricing());
+            PriceBreakdown b = mapper.breakdown(c.pricing(), c.specs());
             if (b != null && c.totalPriceEur() != null && b.totalEur().compareTo(c.totalPriceEur()) != 0) {
                 log.info("Car {}: kept price {} € (today's calculation gives {} €)", c.id(), c.totalPriceEur(),
                         b.totalEur());
@@ -248,7 +248,7 @@ public class CarService {
         CarSpecs specs = data.specs().toBuilder().make(name.make()).model(name.model()).build();
         PricingInputs pricing = PricingInputs.EMPTY.withSourcePrice(data.price(), data.currency())
                 .withProfile(defaultProfile(source));
-        PriceBreakdown price = mapper.breakdown(pricing);
+        PriceBreakdown price = mapper.breakdown(pricing, specs);
         long id = cars.insert("tmp-" + UUID.randomUUID(), CarStatus.DRAFT, source, sourceUrl,
                 truncate(data.sourceRef(), 255), truncate(data.sourceLocation(), 100), specs, pricing,
                 price == null ? null : price.totalEur());
@@ -270,11 +270,12 @@ public class CarService {
         CarSpecs specs = r.specs().toBuilder().build();
         PricingInputs pricing = r.pricing().profile() != null
                 ? r.pricing() : r.pricing().withProfile(defaultProfile(existing.source()));
-        if (samePricing(pricing, existing.pricing())) {
+        if (samePricing(pricing, existing.pricing())
+                && mapper.paysExtraSea(pricing, specs) == mapper.paysExtraSea(existing.pricing(), existing.specs())) {
             // other fields only: the price stays as it is (it may be posted already)
             cars.update(id, specs, pricing, existing.totalPriceEur());
         } else {
-            PriceBreakdown price = mapper.breakdown(pricing);
+            PriceBreakdown price = mapper.breakdown(pricing, specs);
             cars.update(id, specs, pricing, price == null ? null : price.totalEur());
             cars.savePrice(id, price == null ? null : price.totalEur(), price);
         }
@@ -361,7 +362,7 @@ public class CarService {
     @Transactional
     public AdminCar recalculatePrice(long id) {
         Car c = find(id);
-        PriceBreakdown b = mapper.breakdown(c.pricing());
+        PriceBreakdown b = mapper.breakdown(c.pricing(), c.specs());
         cars.savePrice(id, b == null ? null : b.totalEur(), b);
         log.info("Car {} recalculated by hand: {} € (was {} €)", id, b == null ? null : b.totalEur(), c.totalPriceEur());
         return loadAdmin(id);
@@ -383,7 +384,7 @@ public class CarService {
 
     /** With the breakdown the price was calculated from (today's calculation only for a car without one). */
     private AdminCar toAdmin(Car c) {
-        PriceBreakdown kept = cars.findPriceBreakdown(c.id()).orElseGet(() -> mapper.breakdown(c.pricing()));
+        PriceBreakdown kept = cars.findPriceBreakdown(c.id()).orElseGet(() -> mapper.breakdown(c.pricing(), c.specs()));
         return mapper.toAdmin(c, images.findByCarId(c.id()), kept, orders.findOrderIdOfCar(c.id()).orElse(null));
     }
 

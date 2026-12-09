@@ -14,6 +14,7 @@ import jakarta.validation.constraints.Size;
  * One site's price formula, all amounts in EUR, on the car's FOB price as the site shows it (converted to EUR):
  *
  * <pre>
+ *   sea freight  = seaFreight, + extraSeaFreight for a car of the makes / models in extraSeaModels
  *   duty and VAT = from the table by FOB when the formula has one (autowini), else dutyVatPct % of (FOB + sea freight)
  *   markup       = markupLow up to markupThreshold FOB (inclusive), markupHigh above it
  *   final price  = FOB + sea freight + land transport + commission + duty and VAT + markup
@@ -31,6 +32,8 @@ import jakarta.validation.constraints.Size;
  * @param markupLow       our markup per car up to {@code markupThreshold} FOB (a car may have its own amount)
  * @param markupHigh      our markup per car above it
  * @param markupThreshold FOB in EUR that separates the two markups
+ * @param extraSeaFreight added to the sea freight of the cars of {@code extraSeaModels} (null on update = 0)
+ * @param extraSeaModels  the makes / models whose cars pay the extra sea freight
  * @param updatedAt       ignored on update
  */
 public record PricingProfile(
@@ -43,15 +46,32 @@ public record PricingProfile(
         @NotNull @DecimalMin("0") BigDecimal markupLow,
         @NotNull @DecimalMin("0") BigDecimal markupHigh,
         @NotNull @DecimalMin("0") BigDecimal markupThreshold,
+        @DecimalMin("0") BigDecimal extraSeaFreight,
+        @Size(max = 500) List<@Valid @NotNull ExtraSeaModel> extraSeaModels,
         Instant updatedAt
 ) {
 
     public PricingProfile {
         dutyBrackets = dutyBrackets == null ? List.of() : List.copyOf(dutyBrackets);
+        extraSeaFreight = extraSeaFreight == null ? BigDecimal.ZERO : extraSeaFreight;
+        extraSeaModels = extraSeaModels == null ? List.of() : List.copyOf(extraSeaModels);
     }
 
     public PricingProfile withBrackets(List<DutyBracket> brackets) {
         return new PricingProfile(id, seaFreight, landTransport, commission, dutyVatPct, brackets, markupLow,
-                markupHigh, markupThreshold, updatedAt);
+                markupHigh, markupThreshold, extraSeaFreight, extraSeaModels, updatedAt);
+    }
+
+    public PricingProfile withExtraSeaModels(List<ExtraSeaModel> models) {
+        return new PricingProfile(id, seaFreight, landTransport, commission, dutyVatPct, dutyBrackets, markupLow,
+                markupHigh, markupThreshold, extraSeaFreight, models, updatedAt);
+    }
+
+    /** The extra sea freight of a car of this make and model: the formula's amount when it is one of its models. */
+    public BigDecimal extraSeaFreightFor(String make, String model) {
+        if (extraSeaFreight.signum() <= 0) {
+            return BigDecimal.ZERO;
+        }
+        return extraSeaModels.stream().anyMatch(m -> m.matches(make, model)) ? extraSeaFreight : BigDecimal.ZERO;
     }
 }
