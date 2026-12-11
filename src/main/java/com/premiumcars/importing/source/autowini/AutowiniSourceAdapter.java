@@ -278,7 +278,34 @@ public class AutowiniSourceAdapter implements SourceAdapter {
             warnings.add("autowini shows a discount of " + page.currency() + " " + page.discount().toPlainString()
                     + " on this car; the price above is without it.");
         }
+        List<String> images = allImages(id, page.images(), AutowiniPageParser.totalImageCount(listing.html()),
+                warnings);
         return new ImportedCar(page.itemId(), page.fields().get("location"), specs, page.price(), page.currency(),
-                page.images(), warnings);
+                images, warnings);
+    }
+
+    /**
+     * The listing's photos: the page's own while it shows them all; when it states more than it shows (since Dec
+     * 2026 the page carries only the first 5 for everybody), all of them from autowini's API
+     * ({@link AutowiniClient#itemImages}), the page's as the fallback.
+     */
+    List<String> allImages(String listingId, List<String> pageImages, int total, List<String> warnings) {
+        if (total <= pageImages.size()) {
+            return pageImages;
+        }
+        AutowiniClient.ItemImages api;
+        try {
+            api = client.itemImages(listingId);
+        } catch (RuntimeException e) {
+            log.info("autowini {}: photos from the API failed: {}", listingId, e.getMessage());
+            api = null;
+        }
+        List<String> chosen = api != null && api.urls().size() > pageImages.size() ? api.urls() : pageImages;
+        int of = Math.max(total, api == null ? 0 : api.total());
+        if (chosen.size() < of) {
+            log.warn("autowini {}: only {} of {} photos could be read", listingId, chosen.size(), of);
+            warnings.add("Only " + chosen.size() + " of the listing's " + of + " photos could be read from autowini.");
+        }
+        return chosen;
     }
 }

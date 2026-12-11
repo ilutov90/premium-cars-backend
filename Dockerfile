@@ -6,8 +6,11 @@
 FROM maven:3.9-eclipse-temurin-21 AS build
 WORKDIR /src
 COPY pom.xml .
+# Maven Central answers CI with "429 Too Many Requests" now and then: each download is retried more often and longer
+# apart, and the whole dependency download up to 4 times (30, 60, 90 s apart) before the build fails.
+ENV MAVEN_ARGS="-Daether.connector.http.retryHandler.count=8 -Daether.connector.http.retryHandler.interval=10000 -Daether.connector.http.retryHandler.serviceUnavailable=429,503"
 # -U: a download that failed once (a Maven Central hiccup) is recorded in the cached layer and never retried otherwise
-RUN mvn -q -B -U dependency:go-offline
+RUN for i in 1 2 3 4; do mvn -q -B -U dependency:go-offline && exit 0; [ "$i" -lt 4 ] && sleep $((i * 30)); done; exit 1
 COPY src ./src
 RUN mvn -q -B -U package -DskipTests \
  && mvn -q -B dependency:copy-dependencies -DincludeGroupIds=com.microsoft.playwright -DoutputDirectory=/playwright

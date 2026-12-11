@@ -352,6 +352,25 @@ public final class AutowiniPageParser {
         return out;
     }
 
+    private static final Pattern TOTAL_IMAGES = Pattern.compile("\\\\?\"totalImageCount\\\\?\"\\s*:\\s*(\\d+)");
+
+    /**
+     * The listing's number of photos as its page states it ({@code "totalImageCount":27} in the Next.js data; since
+     * Dec 2026 the page itself carries only the first 5); 0 when the page does not say.
+     */
+    static int totalImageCount(String html) {
+        Matcher m = TOTAL_IMAGES.matcher(html == null ? "" : html);
+        int max = 0;
+        while (m.find()) {
+            try {
+                max = Math.max(max, Integer.parseInt(m.group(1)));
+            } catch (NumberFormatException e) {
+                // not a count
+            }
+        }
+        return max;
+    }
+
     /** Download variants of a sized photo: 1024, 320, then without the size suffix. */
     public static List<String> imageCandidates(String url) {
         Set<String> out = new LinkedHashSet<>();
