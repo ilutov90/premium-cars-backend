@@ -41,7 +41,7 @@ public class AutoImportWorker {
 
     private static final Logger log = LoggerFactory.getLogger(AutoImportWorker.class);
 
-    public static final int MAX_PHOTOS = 20;
+    static final int MAX_PHOTOS = 30;
     private static final Duration MAX_REFUSAL_PAUSE = Duration.ofHours(4);
     /** A listing taking longer than this is reported in the log with where its thread is (the queue once hung). */
     static final Duration STUCK_AFTER = Duration.ofMinutes(10);
