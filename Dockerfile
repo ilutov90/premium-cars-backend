@@ -5,12 +5,12 @@
 # ---- build: the jar, and the jars needed to run the Playwright CLI (browser install) below
 FROM maven:3.9-eclipse-temurin-21 AS build
 WORKDIR /src
-COPY pom.xml .
-# Maven Central answers CI with "429 Too Many Requests" now and then: each download is retried more often and longer
-# apart, and the whole dependency download up to 4 times (30, 60, 90 s apart) before the build fails.
-ENV MAVEN_ARGS="-Daether.connector.http.retryHandler.count=8 -Daether.connector.http.retryHandler.interval=10000 -Daether.connector.http.retryHandler.serviceUnavailable=429,503"
-# -U: a download that failed once (a Maven Central hiccup) is recorded in the cached layer and never retried otherwise
-RUN for i in 1 2 3 4; do mvn -q -B -U dependency:go-offline && exit 0; [ "$i" -lt 4 ] && sleep $((i * 30)); done; exit 1
+COPY pom.xml docker-maven-settings.xml ./
+# Maven Central answers shared CI addresses with "429 Too Many Requests" (it failed builds for 40 minutes even with
+# retries): the build reads Google's mirror of it (docker-maven-settings.xml); a hiccup is still retried a few times.
+ENV MAVEN_ARGS="-s /src/docker-maven-settings.xml -Daether.connector.http.retryHandler.count=4 -Daether.connector.http.retryHandler.serviceUnavailable=429,503"
+# -U: a download that failed once (a hiccup) is recorded in the cached layer and never retried otherwise
+RUN mvn -q -B -U dependency:go-offline
 COPY src ./src
 RUN mvn -q -B -U package -DskipTests \
  && mvn -q -B dependency:copy-dependencies -DincludeGroupIds=com.microsoft.playwright -DoutputDirectory=/playwright

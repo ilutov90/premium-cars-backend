@@ -15,7 +15,6 @@ import org.springframework.context.event.EventListener;
 import org.springframework.stereotype.Component;
 
 import com.premiumcars.autoimport.AutoImportInstance;
-import com.premiumcars.autoimport.AutoImportWorker;
 import com.premiumcars.catalog.domain.CarImage;
 import com.premiumcars.catalog.domain.CarSource;
 import com.premiumcars.catalog.repo.CarImageRepository;
@@ -28,7 +27,7 @@ import com.premiumcars.importing.SourceBlockedException;
  * Adds the missing photos to the autowini cars imported with only 5 (from 10 Dec 2026 autowini's listing page carries
  * only the first 5 photos; the rest come from its API with a login token, {@link AutowiniClient#itemImages}). In the
  * background after startup, on the server that runs autowini's automatic import: each car's listing photos are asked
- * from the API and the ones it lacks are added after its own, up to the automatic import's limit. A car whose listing
+ * from the API and the ones it lacks are added after its own, up to 20 (the automatic import's limit then). A car whose listing
  * has 5 photos (or is gone) is asked again on the next start. Off with
  * {@code app.importer.repair-autowini-photos=false} (tests).
  */
@@ -37,6 +36,8 @@ public class AutowiniPhotoRepair {
 
     private static final Logger log = LoggerFactory.getLogger(AutowiniPhotoRepair.class);
     static final int SHORT = 5;
+    /** The cars are filled up to the automatic import's limit when they were imported (it is 30 since). */
+    static final int FILL_TO = 20;
     static final java.time.Instant SINCE = LocalDate.of(2026, 12, 10).atStartOfDay(ZoneId.of("Europe/Sofia"))
             .toInstant();
 
@@ -117,7 +118,7 @@ public class AutowiniPhotoRepair {
             return 0;
         }
         List<CarImage> have = images.findByCarId(car.id());
-        List<String> missing = missing(have, listing.urls(), AutoImportWorker.MAX_PHOTOS - have.size());
+        List<String> missing = missing(have, listing.urls(), FILL_TO - have.size());
         return missing.isEmpty() ? 0 : importService.appendPhotos(car.id(), car.sourceUrl(), missing);
     }
 
