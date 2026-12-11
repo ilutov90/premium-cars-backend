@@ -109,3 +109,5 @@ databaseChangeLog:
       file: db/changelog/changes/054-autowini-km-from-miles.sql
   - include:
       file: db/changelog/changes/055-extra-sea-freight.sql
+  - include:
+      file: db/changelog/changes/056-post-suggestions.sql
