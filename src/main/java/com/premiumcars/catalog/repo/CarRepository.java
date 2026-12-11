@@ -162,6 +162,22 @@ public class CarRepository {
     }
 
     /** A car whose page was read without its names (autowini's layout change of Nov 2026). */
+    /** A car with its source link, for reading its listing again. */
+    public record LinkedCar(long id, String sourceUrl) {
+    }
+
+    /** The source's cars created since {@code since} with exactly {@code photos} photos, by id. */
+    public List<LinkedCar> findWithPhotoCount(CarSource source, java.time.Instant since, int photos) {
+        return jdbc.sql("SELECT c.id, c.source_url FROM car c WHERE c.source = :source AND c.created_at >= :since"
+                        + " AND c.source_url IS NOT NULL"
+                        + " AND (SELECT count(*) FROM car_image i WHERE i.car_id = c.id) = :photos ORDER BY c.id")
+                .param("source", source.name())
+                .param("since", java.sql.Timestamp.from(since))
+                .param("photos", photos)
+                .query((rs, n) -> new LinkedCar(rs.getLong("id"), rs.getString("source_url")))
+                .list();
+    }
+
     public record UnnamedCar(long id, String sourceUrl, String model, CarStatus status) {
     }
 

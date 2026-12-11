@@ -13,7 +13,12 @@ import java.net.http.HttpClient;
 import java.net.http.HttpRequest;
 import java.net.http.HttpResponse;
 import java.nio.charset.StandardCharsets;
+import java.security.MessageDigest;
+import java.security.NoSuchAlgorithmException;
+import java.security.SecureRandom;
 import java.time.Duration;
+import java.time.Instant;
+import java.util.Base64;
 import java.util.ArrayList;
 import java.util.HashSet;
 import java.util.LinkedHashMap;
@@ -21,6 +26,7 @@ import java.util.List;
 import java.util.Locale;
 import java.util.Map;
 import java.util.Set;
+import java.util.UUID;
 import java.util.regex.Matcher;
 import java.util.regex.Pattern;
 import java.util.stream.Collectors;
@@ -64,11 +70,25 @@ public class AutowiniClient {
     static final String V2_API = "https://v2api.autowini.com";
     private static final ObjectMapper JSON = new ObjectMapper();
     private static final Pattern LOGIN_ACTION = Pattern.compile("\"loginAction\"\\s*:\\s*\"([^\"]+)\"");
+    /** autowini's Keycloak (OpenID Connect) and the public client its pages use for v2api's Bearer token. */
+    static final String KC = "https://k1wp8i-auth.tradewini.com/realms/wini/protocol/openid-connect";
+    static final String KC_CLIENT = "autowini-web";
+    static final String KC_REDIRECT = "https://www.autowini.com/silent-check-sso.html";
+    private static final SecureRandom RANDOM = new SecureRandom();
 
     private final AppProperties props;
     private final CookieManager cookies = new CookieManager(null, CookiePolicy.ACCEPT_ALL);
     private final HttpClient http;
+    /** The same cookie jar without following redirects: the silent check-SSO's code is in a Location header. */
+    private final HttpClient noRedirect;
     private volatile boolean loggedIn;
+    /** v2api's Bearer token and its refresh token (never logged). */
+    private volatile String accessToken;
+    private volatile String refreshToken;
+    private volatile Instant accessExpires = Instant.EPOCH;
+    /** After a failed try no new token is asked until then (no login on every listing while autowini refuses). */
+    private volatile Instant noTokenUntil = Instant.EPOCH;
+    static final Duration NO_TOKEN_PAUSE = Duration.ofMinutes(30);
 
     public AutowiniClient(AppProperties props) {
         this.props = props;
@@ -77,6 +97,12 @@ public class AutowiniClient {
                 // HTTP/1.1 like Python requests, which the site accepts; some CDN rules treat HTTP/2 clients differently
                 .version(HttpClient.Version.HTTP_1_1)
                 .followRedirects(HttpClient.Redirect.ALWAYS)
+                .connectTimeout(Duration.ofSeconds(props.importer().timeoutSeconds()))
+                .build();
+        this.noRedirect = HttpClient.newBuilder()
+                .cookieHandler(cookies)
+                .version(HttpClient.Version.HTTP_1_1)
+                .followRedirects(HttpClient.Redirect.NEVER)
                 .connectTimeout(Duration.ofSeconds(props.importer().timeoutSeconds()))
                 .build();
     }
@@ -305,11 +331,270 @@ public class AutowiniClient {
         return out;
     }
 
+    /**
+     * A listing's photos in autowini's order and how many it has.
+     *
+     * @param urls  the 1024 px photos ({@code largeUrl}, else {@code originalUrl}), by {@code seq}
+     * @param total autowini's {@code totalImageCount} (at least {@code urls.size()})
+     */
+    public record ItemImages(List<String> urls, int total) {
+    }
+
+    /**
+     * All photos of a listing. Since Dec 2026 the listing page carries only the first 5 for everybody; the rest come
+     * from {@code GET v2api /detail/items/{id}/content} with a Keycloak access token of the {@code autowini-web}
+     * client ({@link #accessToken()}); without one it gives the same 5. When it still gives fewer than its total, the
+     * token is dropped and a new one asked once.
+     *
+     * @return null when the API does not answer with photos
+     */
+    public ItemImages itemImages(String listingId) {
+        String token = accessToken();
+        ItemImages images = contentImages(listingId, token);
+        if (token != null && images != null && images.urls().size() < images.total()) {
+            log.info("autowini content {}: {} of {} photos; asking a new token", listingId, images.urls().size(),
+                    images.total());
+            dropToken();
+            ItemImages again = contentImages(listingId, accessToken());
+            if (again != null && again.urls().size() > images.urls().size()) {
+                images = again;
+            }
+        }
+        return images;
+    }
+
+    private ItemImages contentImages(String listingId, String token) {
+        HttpRequest.Builder request = base(V2_API + "/detail/items/" + enc(listingId) + "/content")
+                .setHeader("Accept", "application/json")
+                .header("wini-select-language", "en")
+                .header("Origin", "https://www.autowini.com")
+                .header("Referer", "https://www.autowini.com/");
+        if (token != null) {
+            request.header("Authorization", "Bearer " + token);
+        }
+        String country = countrySubCode(cookie("COUNTRY_INFO"));
+        if (country != null) {
+            request.header("wini-code-select-country", country);
+        }
+        Page page = send(request.GET().build());
+        if (page.status() != 200) {
+            log.info("autowini content {}: HTTP {}: {}", listingId, page.status(), snippet(page.body()));
+            return null;
+        }
+        ItemImages images = parseItemImages(page.body());
+        if (images == null) {
+            log.info("autowini content {}: no photos in the answer: {}", listingId, snippet(page.body()));
+        }
+        return images;
+    }
+
+    /** {@code {"data": {"images": [{"largeUrl": …, "originalUrl": …, "seq": 0}, …], "totalImageCount": 27}}} */
+    static ItemImages parseItemImages(String json) {
+        try {
+            JsonNode data = JSON.readTree(json).path("data");
+            JsonNode list = data.path("images");
+            if (!list.isArray()) {
+                return null;
+            }
+            List<JsonNode> sorted = new ArrayList<>();
+            list.forEach(sorted::add);
+            sorted.sort(java.util.Comparator.comparingInt(n -> n.path("seq").asInt(Integer.MAX_VALUE)));
+            List<String> urls = new ArrayList<>();
+            Set<String> seen = new HashSet<>();
+            for (JsonNode n : sorted) {
+                String url = text(n, "largeUrl");
+                if (url == null) {
+                    url = text(n, "originalUrl");
+                }
+                if (url == null) {
+                    url = text(n, "mediumUrl");
+                }
+                if (url != null && seen.add(url)) {
+                    urls.add(url);
+                }
+            }
+            int total = Math.max(urls.size(), data.path("totalImageCount").asInt(0));
+            return new ItemImages(List.copyOf(urls), total);
+        } catch (IOException e) {
+            return null;
+        }
+    }
+
+    private static String text(JsonNode node, String field) {
+        String v = node.path(field).asText(null);
+        return v == null || v.isBlank() ? null : v.trim();
+    }
+
+    /**
+     * A Keycloak access token for v2api, as the pages' keycloak-js gets it: the kept one while it is valid, else by
+     * its refresh token, else a silent check-SSO (authorization code + PKCE, {@code prompt=none}) on the login's SSO
+     * cookies, else after logging in again. Null when none can be had (then v2api answers as to a visitor).
+     */
+    synchronized String accessToken() {
+        ensureLoggedIn();
+        if (accessToken != null && Instant.now().isBefore(accessExpires.minusSeconds(60))) {
+            return accessToken;
+        }
+        if (refreshToken != null && tokenRequest(Map.of("grant_type", "refresh_token",
+                "refresh_token", refreshToken, "client_id", KC_CLIENT))) {
+            return accessToken;
+        }
+        if (Instant.now().isBefore(noTokenUntil)) {
+            return null;
+        }
+        if (silentCode()) {
+            return accessToken;
+        }
+        log.info("autowini: no access token from the SSO session, logging in again");
+        relogin();
+        if (silentCode()) {
+            return accessToken;
+        }
+        noTokenUntil = Instant.now().plus(NO_TOKEN_PAUSE);
+        log.warn("autowini: no access token after a new login; only the pages' first photos until {}", noTokenUntil);
+        return null;
+    }
+
+    private synchronized void dropToken() {
+        accessToken = null;
+        accessExpires = Instant.EPOCH;
+    }
+
+    private boolean silentCode() {
+        String verifier = base64Url(randomBytes(48));
+        String challenge;
+        try {
+            challenge = base64Url(MessageDigest.getInstance("SHA-256")
+                    .digest(verifier.getBytes(StandardCharsets.US_ASCII)));
+        } catch (NoSuchAlgorithmException e) {
+            throw new IllegalStateException(e);
+        }
+        String state = UUID.randomUUID().toString();
+        Map<String, String> query = new LinkedHashMap<>();
+        query.put("client_id", KC_CLIENT);
+        query.put("redirect_uri", KC_REDIRECT);
+        query.put("state", state);
+        query.put("response_mode", "fragment");
+        query.put("response_type", "code");
+        query.put("scope", "openid");
+        query.put("nonce", UUID.randomUUID().toString());
+        query.put("prompt", "none");
+        query.put("code_challenge", challenge);
+        query.put("code_challenge_method", "S256");
+        String location;
+        int status;
+        try {
+            HttpResponse<Void> r = HttpCalls.send(noRedirect, base(KC + "/auth?" + form(query)).GET().build(),
+                    HttpResponse.BodyHandlers.discarding(), Duration.ofSeconds(3L * props.importer().timeoutSeconds()));
+            status = r.statusCode();
+            location = r.headers().firstValue("Location").orElse("");
+        } catch (InterruptedException e) {
+            Thread.currentThread().interrupt();
+            return false;
+        } catch (IOException e) {
+            log.info("autowini token: the SSO check failed: {}", e.getMessage());
+            return false;
+        }
+        Map<String, String> fragment = fragment(location);
+        String code = fragment.get("code");
+        if (!state.equals(fragment.get("state")) || code == null) {
+            log.info("autowini token: no code (HTTP {}, error {})", status, fragment.get("error"));
+            return false;
+        }
+        Map<String, String> exchange = new LinkedHashMap<>();
+        exchange.put("grant_type", "authorization_code");
+        exchange.put("code", code);
+        exchange.put("client_id", KC_CLIENT);
+        exchange.put("redirect_uri", KC_REDIRECT);
+        exchange.put("code_verifier", verifier);
+        return tokenRequest(exchange);
+    }
+
+    /** POST …/token; keeps the access token, its expiry and the refresh token. Logs the status only. */
+    private boolean tokenRequest(Map<String, String> payload) {
+        Page page;
+        try {
+            page = post(KC + "/token", payload, Map.of("Origin", "https://www.autowini.com",
+                    "Referer", "https://www.autowini.com/"));
+        } catch (BadRequestException e) {
+            log.info("autowini token ({}): {}", payload.get("grant_type"), e.getMessage());
+            return false;
+        }
+        Tokens t = page.status() == 200 ? parseTokens(page.body()) : null;
+        if (t == null) {
+            log.info("autowini token ({}): HTTP {}", payload.get("grant_type"), page.status());
+            if ("refresh_token".equals(payload.get("grant_type"))) {
+                refreshToken = null;
+            }
+            return false;
+        }
+        accessToken = t.access();
+        accessExpires = Instant.now().plusSeconds(t.expiresIn());
+        if (t.refresh() != null) {
+            refreshToken = t.refresh();
+        }
+        log.info("autowini token ({}): HTTP 200, valid {} s", payload.get("grant_type"), t.expiresIn());
+        return true;
+    }
+
+    record Tokens(String access, String refresh, long expiresIn) {
+    }
+
+    /** {@code {"access_token": …, "expires_in": 3600, "refresh_token": …}}; null without an access token. */
+    static Tokens parseTokens(String json) {
+        try {
+            JsonNode n = JSON.readTree(json);
+            String access = text(n, "access_token");
+            if (access == null) {
+                return null;
+            }
+            long expires = n.path("expires_in").asLong(300);
+            return new Tokens(access, text(n, "refresh_token"), expires > 0 ? expires : 300);
+        } catch (IOException e) {
+            return null;
+        }
+    }
+
+    /** The parameters after '#' in a redirect ({@code …/silent-check-sso.html#state=…&code=…}). */
+    static Map<String, String> fragment(String location) {
+        Map<String, String> out = new LinkedHashMap<>();
+        int hash = location == null ? -1 : location.indexOf('#');
+        if (hash < 0) {
+            return out;
+        }
+        for (String part : location.substring(hash + 1).split("&")) {
+            int eq = part.indexOf('=');
+            if (eq > 0) {
+                out.put(java.net.URLDecoder.decode(part.substring(0, eq), StandardCharsets.UTF_8),
+                        java.net.URLDecoder.decode(part.substring(eq + 1), StandardCharsets.UTF_8));
+            }
+        }
+        return out;
+    }
+
+    private static byte[] randomBytes(int n) {
+        byte[] b = new byte[n];
+        RANDOM.nextBytes(b);
+        return b;
+    }
+
+    private static String base64Url(byte[] bytes) {
+        return Base64.getUrlEncoder().withoutPadding().encodeToString(bytes);
+    }
+
+    private static String form(Map<String, String> params) {
+        return params.entrySet().stream().map(e -> enc(e.getKey()) + "=" + enc(e.getValue()))
+                .collect(Collectors.joining("&"));
+    }
+
     // ---------------------------------------------------------------- login
 
     /** Logs in again once for the lanes that found the session expired at the same time. */
     private synchronized void relogin() {
         loggedIn = false;
+        accessToken = null;
+        refreshToken = null;
+        accessExpires = Instant.EPOCH;
         ensureLoggedIn();
     }
 
@@ -425,9 +710,7 @@ public class AutowiniClient {
     }
 
     private Page post(String url, Map<String, String> form, Map<String, String> headers) {
-        String body = form.entrySet().stream()
-                .map(e -> enc(e.getKey()) + "=" + enc(e.getValue()))
-                .collect(Collectors.joining("&"));
+        String body = form(form);
         HttpRequest.Builder b = base(url)
                 .header("Content-Type", "application/x-www-form-urlencoded")
                 .POST(HttpRequest.BodyPublishers.ofString(body));

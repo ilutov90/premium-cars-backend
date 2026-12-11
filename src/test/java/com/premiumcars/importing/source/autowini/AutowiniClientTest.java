@@ -143,4 +143,56 @@ class AutowiniClientTest {
         assertThat(AutowiniClient.parseRate("{\"data\":{}}")).isNull();
         assertThat(AutowiniClient.parseRate("<html>error</html>")).isNull();
     }
+
+    @Test
+    void testParseItemImages_ContentAnswer_AllPhotosBySeq() {
+        var images = AutowiniClient.parseItemImages("""
+                {"result":"SUCCESS","data":{"totalImageCount":3,"images":[
+                {"smallUrl":"https://imagebox.autowini.com/u/b_320.jpg","largeUrl":"https://imagebox.autowini.com/u/b_1024.jpg","seq":1},
+                {"smallUrl":"https://imagebox.autowini.com/u/a_320.jpg","largeUrl":"https://imagebox.autowini.com/u/a_1024.jpg","seq":0},
+                {"originalUrl":"https://imagebox.autowini.com/u/c.jpg","seq":2}]}}""");
+
+        assertThat(images.urls()).containsExactly("https://imagebox.autowini.com/u/a_1024.jpg",
+                "https://imagebox.autowini.com/u/b_1024.jpg", "https://imagebox.autowini.com/u/c.jpg");
+        assertThat(images.total()).isEqualTo(3);
+    }
+
+    @Test
+    void testParseItemImages_VisitorAnswer_FivePhotosOfTotal() {
+        StringBuilder list = new StringBuilder();
+        for (int i = 0; i < 5; i++) {
+            list.append(i == 0 ? "" : ",").append("{\"largeUrl\":\"https://imagebox.autowini.com/u/p").append(i)
+                    .append("_1024.jpg\",\"seq\":").append(i).append('}');
+        }
+        var images = AutowiniClient.parseItemImages("{\"data\":{\"totalImageCount\":27,\"images\":[" + list + "]}}");
+
+        assertThat(images.urls()).hasSize(5);
+        assertThat(images.total()).isEqualTo(27);
+    }
+
+    @Test
+    void testParseItemImages_NoImages_Null() {
+        assertThat(AutowiniClient.parseItemImages("{\"data\":{}}")).isNull();
+        assertThat(AutowiniClient.parseItemImages("<html></html>")).isNull();
+    }
+
+    @Test
+    void testParseTokens_TokenAnswer_AccessRefreshAndExpiry() {
+        var t = AutowiniClient.parseTokens("""
+                {"access_token":"a1","expires_in":3600,"refresh_token":"r1","token_type":"Bearer"}""");
+
+        assertThat(t).isEqualTo(new AutowiniClient.Tokens("a1", "r1", 3600));
+        assertThat(AutowiniClient.parseTokens("{\"error\":\"invalid_grant\"}")).isNull();
+    }
+
+    @Test
+    void testFragment_SilentCheckRedirect_StateAndCode() {
+        var f = AutowiniClient.fragment(
+                "https://www.autowini.com/silent-check-sso.html#state=s-1&session_state=x&code=c%2B1");
+
+        assertThat(f).containsEntry("state", "s-1").containsEntry("code", "c+1");
+        assertThat(AutowiniClient.fragment("https://www.autowini.com/silent-check-sso.html#error=login_required&state=s"))
+                .containsEntry("error", "login_required").doesNotContainKey("code");
+        assertThat(AutowiniClient.fragment("")).isEmpty();
+    }
 }

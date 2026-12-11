@@ -233,4 +233,13 @@ class AutowiniPageParserTest {
         assertThat(AutowiniPageParser.km("Ask the seller")).isNull();
         assertThat(AutowiniPageParser.km(null)).isNull();
     }
+
+    @Test
+    void testTotalImageCount_NextFlightData_Count() {
+        String html = "<script>self.__next_f.push([1,\"{\\\"images\\\":[],\\\"totalImageCount\\\":27}\"])</script>";
+
+        assertThat(AutowiniPageParser.totalImageCount(html)).isEqualTo(27);
+        assertThat(AutowiniPageParser.totalImageCount("{\"totalImageCount\":12}")).isEqualTo(12);
+        assertThat(AutowiniPageParser.totalImageCount("<html></html>")).isZero();
+    }
 }

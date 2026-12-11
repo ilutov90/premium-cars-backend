@@ -206,6 +206,36 @@ public class ImportService {
         return new ImportResult(result, false, images.size(), warnings);
     }
 
+    /**
+     * Downloads and adds photos to an existing car, after the ones it has, in the given order (photos it already has,
+     * by their source link, are skipped). Returns how many were added.
+     */
+    public int appendPhotos(long carId, String listingUrl, List<String> photoUrls) {
+        URI url = normalize(listingUrl);
+        SourceAdapter adapter = adapters.stream()
+                .filter(a -> a.supports(url))
+                .findFirst()
+                .orElseThrow(() -> new BadRequestException("No importer for " + url.getHost()));
+        URI canonical = adapter.canonicalUrl(url);
+        if (photoUrls.isEmpty()) {
+            return 0;
+        }
+        DownloadedImage[] photos = new DownloadedImage[photoUrls.size()];
+        String[] working = new String[photoUrls.size()];
+        List<Fetched> fetched = downloadPhotos(adapter, adapter.referer(canonical), photoUrls);
+        for (int i = 0; i < photoUrls.size(); i++) {
+            if (fetched.get(i) != null) {
+                photos[i] = fetched.get(i).image();
+                working[i] = fetched.get(i).url();
+            }
+        }
+        List<NewCarImage> images = storePhotos(adapter, carId, photoUrls, photos, working);
+        if (!images.isEmpty()) {
+            carService.attachImages(carId, images);
+        }
+        return images.size();
+    }
+
     /** A downloaded photo and the candidate URL it came from. */
     private record Fetched(DownloadedImage image, String url) {
     }
