@@ -2,16 +2,15 @@ package com.premiumcars.order;
 
 import java.io.IOException;
 import java.io.UncheckedIOException;
-import java.util.UUID;
 
 import com.premiumcars.config.AppProperties;
 import com.premiumcars.media.S3Client;
 import com.premiumcars.media.S3Client.S3Object;
 
 /**
- * The orders' documents in a private Cloudflare R2 bucket ({@code app.media.r2-docs}). No public URL exists for them:
- * the admin panel gets the bytes through the backend, which checks the admin's session. Keys are
- * "orders/{orderId}/{uuid}.{ext}".
+ * The orders' documents (and the finance entries' files) in a private Cloudflare R2 bucket ({@code app.media.r2-docs}).
+ * No public URL exists for them: the admin panel gets the bytes through the backend, which checks the admin's session.
+ * Keys are "orders/{orderId}/{uuid}.{ext}" and "finance/{entryId}/{uuid}.{ext}".
  */
 public class R2OrderDocumentStorage implements OrderDocumentStorage {
 
@@ -25,8 +24,8 @@ public class R2OrderDocumentStorage implements OrderDocumentStorage {
     }
 
     @Override
-    public String put(long orderId, byte[] bytes, String contentType) {
-        String key = "orders/" + orderId + "/" + UUID.randomUUID() + "." + DocumentFileType.extensionOf(contentType);
+    public String putIn(String folder, byte[] bytes, String contentType) {
+        String key = OrderDocumentStorage.newKey(folder, contentType);
         s3.put(key, bytes, contentType, CACHE_CONTROL);
         return key;
     }

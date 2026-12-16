@@ -192,6 +192,33 @@ public class InquiryRepository {
 
     // --- the report (fixed column names only: nothing from the request goes into the SQL text) ---
 
+    /** The inquiry's order {@code o} was agreed: a contract signed, paid, shipped, arrived or delivered. */
+    private static final String AGREED = "o.status IN ('CONTRACT_SIGNED', 'PAID', 'SHIPPED', 'ARRIVED', 'DELIVERED')";
+
+    /**
+     * The paid ad channel an inquiry {@code i} came from, by its utm_source as the report groups it: "FACEBOOK"
+     * (Facebook, Instagram, Meta), "GOOGLE" (Google, also a Google Ads click without UTM, which the site records as
+     * google / cpc), else null.
+     */
+    private static final String AD_CHANNEL = "CASE WHEN lower(i.utm_source) ~ '(facebook|instagram|^fb$|^ig$|^meta$)' "
+            + "THEN 'FACEBOOK' WHEN lower(i.utm_source) ~ 'google' THEN 'GOOGLE' END";
+
+    /** One ad channel's inquiries of a period and how many of them led to an agreed order. */
+    public record ChannelCount(String channel, long inquiries, long agreed) {
+    }
+
+    /** The period's inquiries per ad channel ({@link #AD_CHANNEL}); inquiries of no ad channel are left out. */
+    public List<ChannelCount> countByAdChannel(LocalDate from, LocalDate to) {
+        return jdbc.sql("SELECT x.k, count(*) AS n, count(*) FILTER (WHERE x.agreed) AS agreed FROM (SELECT "
+                        + AD_CHANNEL + " AS k, " + AGREED + " AS agreed FROM inquiry i "
+                        + "LEFT JOIN customer_order o ON o.inquiry_id = i.id " + PERIOD + ") x "
+                        + "WHERE x.k IS NOT NULL GROUP BY x.k ORDER BY x.k")
+                .param("from", from)
+                .param("to", to)
+                .query((rs, n) -> new ChannelCount(rs.getString("k"), rs.getLong("n"), rs.getLong("agreed")))
+                .list();
+    }
+
     public List<Funnel> funnelByUtmSource(LocalDate from, LocalDate to) {
         return funnelBy("lower(i.utm_source)", from, to);
     }
@@ -207,8 +234,7 @@ public class InquiryRepository {
     /** The period's inquiries per key and how far their orders got (the order made from each inquiry). */
     private List<Funnel> funnelBy(String column, LocalDate from, LocalDate to) {
         return jdbc.sql("SELECT " + column + " AS k, count(*) AS n, count(o.id) AS orders, "
-                        + "count(*) FILTER (WHERE o.status IN ('CONTRACT_SIGNED', 'PAID', 'SHIPPED', 'ARRIVED', "
-                        + "'DELIVERED')) AS agreed, "
+                        + "count(*) FILTER (WHERE " + AGREED + ") AS agreed, "
                         + "count(*) FILTER (WHERE o.status = 'DELIVERED') AS delivered, "
                         + "count(*) FILTER (WHERE o.status = 'CANCELLED') AS lost "
                         + "FROM inquiry i LEFT JOIN customer_order o ON o.inquiry_id = i.id " + PERIOD
