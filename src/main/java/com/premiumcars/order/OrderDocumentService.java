@@ -144,7 +144,7 @@ public class OrderDocumentService {
     }
 
     /** The uploaded name without any path, control characters or a wrong extension; null when none is left. */
-    static String fileName(String uploaded, DocumentFileType type) {
+    public static String fileName(String uploaded, DocumentFileType type) {
         if (uploaded == null) {
             return null;
         }

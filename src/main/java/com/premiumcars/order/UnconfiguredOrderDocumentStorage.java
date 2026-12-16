@@ -12,7 +12,7 @@ final class UnconfiguredOrderDocumentStorage implements OrderDocumentStorage {
             + "bucket (R2_DOCS_BUCKET, R2_DOCS_ACCESS_KEY_ID, R2_DOCS_SECRET_ACCESS_KEY)";
 
     @Override
-    public String put(long orderId, byte[] bytes, String contentType) {
+    public String putIn(String folder, byte[] bytes, String contentType) {
         throw new BadRequestException(MESSAGE);
     }
 

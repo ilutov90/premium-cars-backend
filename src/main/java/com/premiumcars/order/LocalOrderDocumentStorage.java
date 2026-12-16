@@ -5,7 +5,6 @@ import java.io.UncheckedIOException;
 import java.nio.file.Files;
 import java.nio.file.NoSuchFileException;
 import java.nio.file.Path;
-import java.util.UUID;
 
 /**
  * The orders' documents in a local folder, used while the private R2 bucket is not configured. The folder must not be
@@ -20,8 +19,8 @@ public class LocalOrderDocumentStorage implements OrderDocumentStorage {
     }
 
     @Override
-    public String put(long orderId, byte[] bytes, String contentType) {
-        String key = "orders/" + orderId + "/" + UUID.randomUUID() + "." + DocumentFileType.extensionOf(contentType);
+    public String putIn(String folder, byte[] bytes, String contentType) {
+        String key = OrderDocumentStorage.newKey(folder, contentType);
         Path file = resolve(key);
         try {
             Files.createDirectories(file.getParent());
