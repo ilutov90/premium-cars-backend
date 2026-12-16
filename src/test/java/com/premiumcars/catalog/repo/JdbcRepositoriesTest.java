@@ -44,7 +44,6 @@ import com.premiumcars.delivery.DeliveredCarDtos.DeliveredCarRequest;
 import com.premiumcars.delivery.DeliveredCarService;
 import com.premiumcars.importing.ImportedCar;
 import com.premiumcars.inquiry.Attribution;
-import com.premiumcars.inquiry.HeardFrom;
 import com.premiumcars.inquiry.Inquiry;
 import com.premiumcars.inquiry.InquiryDtos.InquiryRequest;
 import com.premiumcars.inquiry.InquiryService;
@@ -337,8 +336,7 @@ class JdbcRepositoriesTest {
         assertThat(carService.changeStatus(draft.id(), CarStatus.RESERVED).publishedAt())
                 .isEqualTo(published.publishedAt());
 
-        var inquiry = inquiryService.create(new InquiryRequest("Ivan", "0888123456", null, "Hello", draft.id(), null, true,
-                null, null));
+        var inquiry = inquiryService.create(new InquiryRequest("Ivan", "0888123456", null, "Hello", draft.id(), null, true, null));
         assertThat(inquiry.id()).isNotNull();
         var list = inquiryService.list(Inquiry.Status.NEW, 0, 50);
         assertThat(list.items()).anySatisfy(i -> assertThat(i.carTitle()).isEqualTo("BMW X3 xDrive30i M Sport"));
@@ -927,25 +925,21 @@ class JdbcRepositoriesTest {
         String campaign = "test-" + UUID.randomUUID();
         var withLink = new Attribution(" facebook ", "social", campaign, "reel-1", "/cars/x?utm_source=facebook",
                 "l.facebook.com");
-        inquiryService.create(new InquiryRequest("A", "0888000001", null, null, null, null, true,
-                HeardFrom.FACEBOOK, withLink));
-        inquiryService.create(new InquiryRequest("B", "0888000002", null, null, null, null, true,
-                HeardFrom.FRIEND, withLink));
-        inquiryService.create(new InquiryRequest("C", "0888000003", null, null, null, null, true, null,
+        inquiryService.create(new InquiryRequest("A", "0888000001", null, null, null, null, true, withLink));
+        inquiryService.create(new InquiryRequest("B", "0888000002", null, null, null, null, true, withLink));
+        inquiryService.create(new InquiryRequest("C", "0888000003", null, null, null, null, true, 
                 new Attribution("", " ", null, null, "x".repeat(400), null)));
 
         // the short form: no name
         var nameless = inquiryService.create(new InquiryRequest(null, "0888000004", null,
-                "Търся: Kia Sportage, от 2021 г.", null, null, true, null, null));
+                "Търся: Kia Sportage, от 2021 г.", null, null, true, null));
         assertThat(inquiryService.list(Inquiry.Status.NEW, 0, 1).items().getFirst())
                 .satisfies(i -> assertThat(i.id()).isEqualTo(nameless.id()))
                 .satisfies(i -> assertThat(i.name()).isEmpty());
 
         var newest = inquiryService.list(Inquiry.Status.NEW, 0, 4).items().subList(1, 4);
-        assertThat(newest.get(0).heardFrom()).isNull();
         assertThat(newest.get(0).attribution().utmSource()).isNull();
         assertThat(newest.get(0).attribution().landingPath()).hasSize(300);
-        assertThat(newest.get(1).heardFrom()).isEqualTo(HeardFrom.FRIEND);
         assertThat(newest.get(1).attribution()).isEqualTo(new Attribution("facebook", "social", campaign, "reel-1",
                 "/cars/x?utm_source=facebook", "l.facebook.com"));
 
@@ -956,7 +950,6 @@ class JdbcRepositoriesTest {
             assertThat(c.key()).isEqualTo(campaign);
             assertThat(c.count()).isEqualTo(2);
         });
-        assertThat(report.byHeardFrom()).extracting(c -> c.key()).contains("FACEBOOK", "FRIEND", null);
         assertThat(report.byUtmSource()).extracting(c -> c.key()).contains("facebook");
         assertThat(report.byWeek()).isNotEmpty();
         assertThat(report.byWeek().stream().mapToLong(w -> w.count()).sum()).isEqualTo(report.total());
@@ -1568,11 +1561,11 @@ class JdbcRepositoriesTest {
         carService.changeStatus(car.id(), CarStatus.PUBLISHED);
 
         var aboutCar = inquiryService.create(new InquiryRequest(null, "0888100001", null, "Available?", car.id(),
-                null, true, null, null));
+                null, true, null));
         inquiryService.create(new InquiryRequest(null, "0888100002", null, "Търся: " + make + " Ev6, от 2021 г.",
-                null, null, true, null, null, new com.premiumcars.inquiry.InquiryDtos.Wanted(make.toUpperCase(), " Ev6 ", 2021)));
+                null, null, true, null, new com.premiumcars.inquiry.InquiryDtos.Wanted(make.toUpperCase(), " Ev6 ", 2021)));
         inquiryService.create(new InquiryRequest(null, "0888100003", null, "Търся: " + make + " Ev6 GT", null,
-                null, true, null, null));
+                null, true, null));
 
         var report = inquiryService.report(null, null);
         assertThat(report.byCarMakeModelYear()).filteredOn(c -> make.equals(c.make()))
@@ -1617,7 +1610,7 @@ class JdbcRepositoriesTest {
     void testChangeStatus_InquiryContacted_MakesOneLeadWithItsCarAndMessage() {
         AdminCar car = orderTestCar("Kia K5 Lead From Inquiry");
         var inquiry = inquiryService.create(new InquiryRequest("Maria", "0877 555 111", "maria@example.com",
-                "Is it still available?", car.id(), null, true, null, null));
+                "Is it still available?", car.id(), null, true, null));
 
         var contacted = inquiryService.changeStatus(inquiry.id(), Inquiry.Status.CONTACTED, "admin");
         assertThat(contacted.orderId()).isNotNull();
@@ -1655,7 +1648,7 @@ class JdbcRepositoriesTest {
         AdminCar first = orderTestCar("Kia K5 Candidate One");
         AdminCar second = orderTestCar("Kia K5 Candidate Two");
         var inquiry = inquiryService.create(new InquiryRequest("Petar", "0888 777 999", null, "Търся: Kia K5",
-                null, null, true, null, null));
+                null, null, true, null));
         var lead = inquiryService.order(inquiry.id(), "admin");
         lead = orderService.addCandidate(lead.id(), "Обява № " + first.id(), "admin");
         lead = orderService.addCandidate(lead.id(), "https://premiumcarsimport.bg/cars/" + second.slug(), "admin");

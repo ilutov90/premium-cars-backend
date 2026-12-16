@@ -24,7 +24,7 @@ public class InquiryRepository {
 
     private static final String SELECT = """
             SELECT i.id, i.car_id, c.title AS car_title, c.slug AS car_slug, i.name, i.phone, i.email,
-                   i.message, i.status, i.created_at, i.heard_from, i.utm_source, i.utm_medium, i.utm_campaign,
+                   i.message, i.status, i.created_at, i.utm_source, i.utm_medium, i.utm_campaign,
                    i.utm_content, i.landing_path, i.referrer
             FROM inquiry i
             LEFT JOIN car c ON c.id = i.car_id
@@ -43,7 +43,6 @@ public class InquiryRepository {
                 rs.getString("message"),
                 Inquiry.Status.valueOf(rs.getString("status")),
                 created == null ? null : created.toInstant(),
-                rs.getString("heard_from") == null ? null : HeardFrom.valueOf(rs.getString("heard_from")),
                 new Attribution(rs.getString("utm_source"), rs.getString("utm_medium"), rs.getString("utm_campaign"),
                         rs.getString("utm_content"), rs.getString("landing_path"), rs.getString("referrer")));
     };
@@ -58,7 +57,7 @@ public class InquiryRepository {
         this.jdbc = jdbc;
     }
 
-    public long insert(Long carId, String name, String phone, String email, String message, HeardFrom heardFrom,
+    public long insert(Long carId, String name, String phone, String email, String message,
                        Attribution attribution, InquiryCarFacts facts) {
         Attribution a = attribution == null ? Attribution.NONE : attribution;
         InquiryCarFacts f = facts == null ? InquiryCarFacts.UNKNOWN : facts;
@@ -70,7 +69,6 @@ public class InquiryRepository {
         p.put("email", email);
         p.put("message", message);
         p.put("status", Inquiry.Status.NEW.name());
-        p.put("heardFrom", heardFrom == null ? null : heardFrom.name());
         p.put("utmSource", a.utmSource());
         p.put("utmMedium", a.utmMedium());
         p.put("utmCampaign", a.utmCampaign());
@@ -78,11 +76,11 @@ public class InquiryRepository {
         p.put("landingPath", a.landingPath());
         p.put("referrer", a.referrer());
         return jdbc.sql("""
-                        INSERT INTO inquiry (car_id, name, phone, email, message, status, created_at, heard_from,
+                        INSERT INTO inquiry (car_id, name, phone, email, message, status, created_at,
                                              utm_source, utm_medium, utm_campaign, utm_content, landing_path, referrer,
                                              car_kind, car_make, car_model, car_year, car_fuel, car_engine_cc,
                                              car_engine, car_power_hp)
-                        VALUES (:carId, :name, :phone, :email, :message, :status, now(), :heardFrom,
+                        VALUES (:carId, :name, :phone, :email, :message, :status, now(),
                                 :utmSource, :utmMedium, :utmCampaign, :utmContent, :landingPath, :referrer,
                                 :kind, :make, :model, :year, :fuel, :engineCc, :engine, :powerHp)
                         RETURNING id""")
@@ -227,10 +225,6 @@ public class InquiryRepository {
         return funnelBy("i.utm_campaign", from, to);
     }
 
-    public List<Funnel> funnelByHeardFrom(LocalDate from, LocalDate to) {
-        return funnelBy("i.heard_from", from, to);
-    }
-
     /** The period's inquiries per key and how far their orders got (the order made from each inquiry). */
     private List<Funnel> funnelBy(String column, LocalDate from, LocalDate to) {
         return jdbc.sql("SELECT " + column + " AS k, count(*) AS n, count(o.id) AS orders, "
@@ -267,10 +261,6 @@ public class InquiryRepository {
 
     public List<Count> countByStatus(LocalDate from, LocalDate to) {
         return countBy("i.status", from, to);
-    }
-
-    public List<Count> countByHeardFrom(LocalDate from, LocalDate to) {
-        return countBy("i.heard_from", from, to);
     }
 
     public List<Count> countByUtmSource(LocalDate from, LocalDate to) {
@@ -349,14 +339,14 @@ public class InquiryRepository {
     /** One inquiry with what it asked about, for the CSV download. */
     public record FactsRow(long id, OffsetDateTime createdAt, String kind, Long carId, String make, String model,
                            Integer year, String fuel, Integer engineCc, String engine, Integer powerHp, String status,
-                           String heardFrom, String utmSource, String utmCampaign) {
+                           String utmSource, String utmCampaign) {
     }
 
     /** The period's inquiries, oldest first. */
     public List<FactsRow> factsRows(LocalDate from, LocalDate to) {
         return jdbc.sql("""
                         SELECT i.id, i.created_at, i.car_kind, i.car_id, i.car_make, i.car_model, i.car_year,
-                               i.car_fuel, i.car_engine_cc, i.car_engine, i.car_power_hp, i.status, i.heard_from,
+                               i.car_fuel, i.car_engine_cc, i.car_engine, i.car_power_hp, i.status,
                                i.utm_source, i.utm_campaign
                         FROM inquiry i
                         """ + PERIOD + "ORDER BY i.created_at, i.id")
@@ -367,7 +357,7 @@ public class InquiryRepository {
                         rs.getString("car_model"), rs.getObject("car_year", Integer.class), rs.getString("car_fuel"),
                         rs.getObject("car_engine_cc", Integer.class), rs.getString("car_engine"),
                         rs.getObject("car_power_hp", Integer.class), rs.getString("status"),
-                        rs.getString("heard_from"), rs.getString("utm_source"), rs.getString("utm_campaign")))
+                        rs.getString("utm_source"), rs.getString("utm_campaign")))
                 .list();
     }
 

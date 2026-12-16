@@ -81,7 +81,7 @@ public final class OrderDtos {
 
     /** The inquiry an order was made from, as the customer sent it. */
     public record InquiryInfo(long id, Instant createdAt, String message, Long carId, String carTitle,
-                              String carSlug, String status, com.premiumcars.inquiry.HeardFrom heardFrom,
+                              String carSlug, String status,
                               com.premiumcars.inquiry.Attribution attribution) {
     }
 

@@ -21,7 +21,6 @@ public final class InquiryDtos {
      * @param name            optional; an inquiry without a name is stored with ""
      * @param website         honeypot field: hidden in the form, real people leave it empty, bots fill it in
      * @param privacyAccepted the customer ticked "I have read the privacy policy"; required (must be true)
-     * @param heardFrom       "Откъде научихте за нас?"; optional
      * @param attribution     UTM parameters, landing page and referring site of the visit; optional
      * @param wanted          the general form's make, model and year, for the statistics; optional (without it the
      *                        message "Търся: ..." is read)
@@ -34,14 +33,13 @@ public final class InquiryDtos {
             Long carId,
             String website,
             @NotNull @AssertTrue Boolean privacyAccepted,
-            HeardFrom heardFrom,
             Attribution attribution,
             @Valid Wanted wanted
     ) {
 
         public InquiryRequest(String name, String phone, String email, String message, Long carId, String website,
-                              Boolean privacyAccepted, HeardFrom heardFrom, Attribution attribution) {
-            this(name, phone, email, message, carId, website, privacyAccepted, heardFrom, attribution, null);
+                              Boolean privacyAccepted, Attribution attribution) {
+            this(name, phone, email, message, carId, website, privacyAccepted, attribution, null);
         }
     }
 
@@ -61,14 +59,14 @@ public final class InquiryDtos {
      */
     public record AdminInquiry(Long id, Long carId, String carTitle, String carSlug, String name, String phone,
                                String email, String message, Inquiry.Status status, Instant createdAt,
-                               HeardFrom heardFrom, Attribution attribution, Long orderId, String orderStatus,
+                               Attribution attribution, Long orderId, String orderStatus,
                                List<Long> otherInquiryIds, List<Long> otherOrderIds) {
     }
 
     public record InquiryStatusRequest(@NotNull Inquiry.Status status) {
     }
 
-    /** Inquiries per key in a period (e.g. per answer to "Откъде научихте"); key null = not answered / none. */
+    /** Inquiries per key in a period (e.g. per utm_source); key null = not answered / none. */
     public record Count(String key, long count) {
     }
 
@@ -100,23 +98,21 @@ public final class InquiryDtos {
     /**
      * The weekly report of the admin panel: inquiries from {@code from} to {@code to} (both inclusive, Sofia time).
      *
-     * @param byHeardFrom   per answer to "Откъде научихте за нас?"
      * @param byUtmSource   per utm_source of the link the customer came with (facebook, viber, mobile.bg ...)
      * @param byUtmCampaign per utm_campaign
      * @param byCar         per car (null car = "find me a car"), most first
      * @param byWeek        per week (Monday), oldest first
      * @param funnelBySource   per utm_source: how many became orders, contracts, deliveries
      * @param funnelByCampaign per utm_campaign, the same
-     * @param funnelByHeardFrom per answer to "Откъде научихте за нас?", the same
      * @param lostReasons   why the period's inquiries did not buy (a {@code LostReason} name; null = not given)
      * @param byCarMakeModelYear what the inquiries asked about (053): per make, model and year together, the most
      *                      first (up to 100)
      * @param byCarEngine   the inquiries about a car per fuel and engine size
      */
     public record InquiryReport(LocalDate from, LocalDate to, long total, List<Count> byStatus,
-                                List<Count> byHeardFrom, List<Count> byUtmSource, List<Count> byUtmCampaign,
+                                List<Count> byUtmSource, List<Count> byUtmCampaign,
                                 List<CarCount> byCar, List<WeekCount> byWeek, List<Funnel> funnelBySource,
-                                List<Funnel> funnelByCampaign, List<Funnel> funnelByHeardFrom,
+                                List<Funnel> funnelByCampaign,
                                 List<Count> lostReasons, List<CarFactCount> byCarMakeModelYear,
                                 List<EngineCount> byCarEngine) {
     }
