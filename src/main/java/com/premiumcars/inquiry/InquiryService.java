@@ -76,13 +76,12 @@ public class InquiryService {
         Attribution attribution = r.attribution() == null ? Attribution.NONE : r.attribution();
         String name = r.name() == null ? "" : r.name().trim();
         long id = repo.insert(r.carId(), name, trimToNull(r.phone()), trimToNull(r.email()),
-                trimToNull(r.message()), r.heardFrom(), attribution, facts(car, r));
-        log.info("New inquiry #{} for car {} (heard from {}, utm_source {})", id, r.carId(), r.heardFrom(),
-                attribution.utmSource());
+                trimToNull(r.message()), attribution, facts(car, r));
+        log.info("New inquiry #{} for car {} (utm_source {})", id, r.carId(), attribution.utmSource());
         // InquiryNotifier e-mails the admin after the commit, outside this transaction
         events.publishEvent(new InquiryCreatedEvent(id, name, trimToNull(r.phone()),
                 trimToNull(r.email()), trimToNull(r.message()), car == null ? null : car.specs().title(),
-                car == null ? null : car.slug(), r.heardFrom(), attribution));
+                car == null ? null : car.slug(), attribution));
         return new InquiryCreated(id);
     }
 
@@ -144,10 +143,10 @@ public class InquiryService {
         LocalDate start = period[0];
         LocalDate end = period[1];
         return new InquiryReport(start, end, repo.countBetween(start, end), repo.countByStatus(start, end),
-                repo.countByHeardFrom(start, end), repo.countByUtmSource(start, end),
+                repo.countByUtmSource(start, end),
                 repo.countByUtmCampaign(start, end), repo.countByCar(start, end, 20), repo.countByWeek(start, end),
                 repo.funnelByUtmSource(start, end), repo.funnelByUtmCampaign(start, end),
-                repo.funnelByHeardFrom(start, end), repo.countLostReasons(start, end),
+                repo.countLostReasons(start, end),
                 repo.countByCarMakeModelYear(start, end, CAR_ROWS),
                 repo.countByCarEngine(start, end, FACT_ROWS));
     }
@@ -157,14 +156,14 @@ public class InquiryService {
     public byte[] factsCsv(LocalDate from, LocalDate to) {
         LocalDate[] period = period(from, to);
         StringBuilder csv = new StringBuilder("\uFEFF");
-        csv.append("id,created,kind,car_id,make,model,year,fuel,engine_cc,engine,power_hp,status,heard_from,"
+        csv.append("id,created,kind,car_id,make,model,year,fuel,engine_cc,engine,power_hp,status,"
                 + "utm_source,utm_campaign\r\n");
         for (InquiryRepository.FactsRow r : repo.factsRows(period[0], period[1])) {
             String created = r.createdAt() == null ? ""
                     : CSV_TIME.format(r.createdAt().atZoneSameInstant(SOFIA));
             csv.append(String.join(",", String.valueOf(r.id()), created, cell(r.kind()), cell(r.carId()),
                     cell(r.make()), cell(r.model()), cell(r.year()), cell(r.fuel()), cell(r.engineCc()),
-                    cell(r.engine()), cell(r.powerHp()), cell(r.status()), cell(r.heardFrom()), cell(r.utmSource()),
+                    cell(r.engine()), cell(r.powerHp()), cell(r.status()), cell(r.utmSource()),
                     cell(r.utmCampaign()))).append("\r\n");
         }
         return csv.toString().getBytes(StandardCharsets.UTF_8);
@@ -204,7 +203,7 @@ public class InquiryService {
         List<Long> otherInquiries = repo.findIdsByPhoneKey(key, i.id(), 10);
         List<Long> otherOrders = orders.findIdsByPhone(i.phone(), order == null ? null : order.id(), 10);
         return new AdminInquiry(i.id(), i.carId(), i.carTitle(), i.carSlug(), i.name(), i.phone(), i.email(),
-                i.message(), i.status(), i.createdAt(), i.heardFrom(), i.attribution(),
+                i.message(), i.status(), i.createdAt(), i.attribution(),
                 order == null ? null : order.id(), order == null ? null : order.status().name(), otherInquiries,
                 otherOrders);
     }

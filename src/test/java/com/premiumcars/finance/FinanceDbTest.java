@@ -444,12 +444,12 @@ class FinanceDbTest {
 
         AdminCar car = newCar("Finance Channel Car");
         var agreedInquiry = inquiryService.create(new InquiryRequest("Fb Buyer", "0888 400 001", null, "Hi",
-                car.id(), null, true, null, new Attribution("fb", "paid", null, null, null, null)));
-        inquiryService.create(new InquiryRequest("Fb Two", "0888 400 002", null, "Hi", null, null, true, null,
+                car.id(), null, true,  new Attribution("fb", "paid", null, null, null, null)));
+        inquiryService.create(new InquiryRequest("Fb Two", "0888 400 002", null, "Hi", null, null, true, 
                 new Attribution("Facebook", null, null, null, null, null)));
-        inquiryService.create(new InquiryRequest("Google One", "0888 400 003", null, "Hi", null, null, true, null,
+        inquiryService.create(new InquiryRequest("Google One", "0888 400 003", null, "Hi", null, null, true, 
                 new Attribution("google", "cpc", null, null, null, null)));
-        inquiryService.create(new InquiryRequest("Organic", "0888 400 004", null, "Hi", null, null, true, null,
+        inquiryService.create(new InquiryRequest("Organic", "0888 400 004", null, "Hi", null, null, true, 
                 new Attribution("newsletter", null, null, null, null, null)));
         var lead = inquiryService.order(agreedInquiry.id(), "admin");
         orderService.chooseCandidate(lead.id(), lead.candidates().get(0).id(), null);

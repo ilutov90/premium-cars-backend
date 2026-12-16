@@ -496,7 +496,7 @@ public class OrderService {
         }
         return inquiries.findById(inquiryId)
                 .map(i -> new InquiryInfo(i.id(), i.createdAt(), i.message(), i.carId(), i.carTitle(), i.carSlug(),
-                        i.status().name(), i.heardFrom(), i.attribution()))
+                        i.status().name(), i.attribution()))
                 .orElse(null);
     }
 
