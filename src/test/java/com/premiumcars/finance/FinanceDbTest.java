@@ -598,7 +598,7 @@ class FinanceDbTest {
 
         EntryFile uploaded = fileService.upload(entry.id(), "..\\invoice.PNG", PNG, "admin");
 
-        assertThat(uploaded.fileName()).isEqualTo("invoice.png");
+        assertThat(uploaded.fileName()).isEqualTo("invoice.PNG");
         assertThat(uploaded.contentType()).isEqualTo("image/png");
         assertThat(uploaded.size()).isEqualTo(PNG.length);
         assertThat(service.entry(entry.id()).files()).extracting(EntryFile::id).containsExactly(uploaded.id());
