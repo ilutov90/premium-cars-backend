@@ -35,7 +35,9 @@ import com.premiumcars.config.AppProperties;
  * Bot protections (autowini's Akamai) refuse a headless Chromium that calls itself another browser, so this one
  * keeps its own identity: headless, its user agent only loses "Headless"; on an admin's laptop (profile worker) it
  * is the installed Google Chrome in a window ({@code app.importer.browser.fetch-headless=false},
- * {@code fetch-channel=chrome}), the bundled Chromium when Chrome cannot start.
+ * {@code fetch-channel=chrome}), else the bundled full Chromium ({@link PlaywrightPageRenderer#FULL_CHROMIUM}).
+ * Like the page renderer it starts without Chrome's automation switches ({@link #visitorOptions}): guazi's WAF keeps
+ * a browser that says it is automated on a blank page, also during the searches (Dec 2026).
  */
 @Component
 public class PlaywrightBrowserFetch implements BrowserFetch, DisposableBean {
@@ -176,23 +178,39 @@ public class PlaywrightBrowserFetch implements BrowserFetch, DisposableBean {
         return site;
     }
 
-    /** The installed browser of {@code channel} (e.g. "chrome") when set and present, else the bundled Chromium. */
+    /**
+     * The browser of {@code channel} (e.g. "chrome") when set and present, else the bundled full Chromium, else
+     * Playwright's default; always started like a visitor's ({@link #visitorOptions}).
+     */
     private Browser launch() {
-        if (!channel.isEmpty()) {
-            try {
-                Browser b = playwright.chromium().launch(new BrowserType.LaunchOptions()
-                        .setHeadless(headless).setChannel(channel));
-                log.info("Browser for the sites' APIs: {} {} ({})", channel, b.version(),
-                        headless ? "headless" : "in a window");
-                return b;
-            } catch (PlaywrightException e) {
-                log.warn("Browser channel '{}' did not start ({}); using the bundled Chromium", channel,
-                        e.getMessage().lines().findFirst().orElse(""));
-            }
+        String wanted = channel.isEmpty() ? PlaywrightPageRenderer.FULL_CHROMIUM : channel;
+        try {
+            Browser b = playwright.chromium().launch(visitorOptions(headless, wanted));
+            log.info("Browser for the sites' APIs: {} {} ({})", wanted, b.version(),
+                    headless ? "headless" : "in a window");
+            return b;
+        } catch (PlaywrightException e) {
+            log.warn("Browser channel '{}' did not start ({}); using Playwright's default Chromium", wanted,
+                    e.getMessage().lines().findFirst().orElse(""));
         }
-        Browser b = playwright.chromium().launch(new BrowserType.LaunchOptions().setHeadless(headless));
+        Browser b = playwright.chromium().launch(visitorOptions(headless, null));
         log.info("Browser for the sites' APIs: Chromium {} ({})", b.version(), headless ? "headless" : "in a window");
         return b;
+    }
+
+    /**
+     * Launch options of a browser that looks like a visitor's: no automation switches
+     * ({@link PlaywrightPageRenderer#VISITOR_ARGS}, {@link PlaywrightPageRenderer#AUTOMATION_DEFAULTS}); guazi's WAF
+     * refused the searches of a browser that said it was automated (Dec 2026). A null or blank channel is not set.
+     */
+    static BrowserType.LaunchOptions visitorOptions(boolean headless, String channel) {
+        BrowserType.LaunchOptions options = new BrowserType.LaunchOptions().setHeadless(headless)
+                .setArgs(PlaywrightPageRenderer.VISITOR_ARGS)
+                .setIgnoreDefaultArgs(PlaywrightPageRenderer.AUTOMATION_DEFAULTS);
+        if (channel != null && !channel.isBlank()) {
+            options.setChannel(channel);
+        }
+        return options;
     }
 
     /**
