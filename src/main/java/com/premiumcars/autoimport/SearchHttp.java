@@ -162,38 +162,47 @@ final class SearchHttp {
                 ? Map.of("Accept", "application/json", "Content-Type", "application/json")
                 : Map.of("Accept", page ? "text/html" : "application/json");
         String problem = null;
+        int tries = 0;
         for (int attempt = 1; attempt <= ATTEMPTS; attempt++) {
             pace();
             try {
                 BrowserFetch.Answer a = browser.fetch(startUrl, method, uri.toString(), body, h);
                 if (a.status() == 429 || a.status() >= 500) {
                     problem = "HTTP " + a.status() + " (browser)";
+                    tries = attempt;
                     sleep(2000L * attempt);
                     continue;
                 }
-                return page ? parsePage(uri.getHost() + " (browser)", a.status(), a.body())
-                        : parse(uri.getHost() + " (browser)", a.status(), a.body());
+                String note = browserNote(a);
+                return page ? parsePage(uri.getHost() + " (browser)", a.status(), a.body(), note)
+                        : parse(uri.getHost() + " (browser)", a.status(), a.body(), note);
             } catch (IllegalStateException e) {
-                problem = e.getMessage();
+                problem = firstLine(e.getMessage());
+                tries = attempt;
                 sleep(2000L * attempt);
             }
         }
-        throw new SearchException(uri.getHost() + " did not answer the browser: " + problem);
+        throw new SearchException(limit(uri.getHost() + " did not answer the browser after " + tries + " tries: "
+                + problem));
     }
 
     private JsonNode parse(String host, int status, String text) {
+        return parse(host, status, text, "");
+    }
+
+    private JsonNode parse(String host, int status, String text, String note) {
         String body = text == null ? "" : text;
         try {
             JsonNode node = json.readTree(body);
             if (node == null || !node.isObject()) {
-                throw status == 403 ? new Refused(host + " answered HTTP 403 without data")
-                        : new SearchException(host + " answered HTTP " + status + " without data");
+                throw status == 403 ? new Refused(limit(host + " answered HTTP 403 without data" + note))
+                        : new SearchException(limit(host + " answered HTTP " + status + " without data" + note));
             }
             return node;
         } catch (JsonProcessingException e) {
             String start = body.strip();
-            throw new Refused(host + " answered HTTP " + status + " with a page instead of data (a bot check?): "
-                    + refusalDetail(start));
+            throw new Refused(limit(host + " answered HTTP " + status + " with a page instead of data (a bot check?): "
+                    + refusalReport(body) + note));
         }
     }
 
@@ -202,11 +211,15 @@ final class SearchHttp {
 
     /** The page's {@code __NEXT_DATA__} JSON; a page without it (or HTTP 403) is a refusal. */
     JsonNode parsePage(String host, int status, String text) {
+        return parsePage(host, status, text, "");
+    }
+
+    private JsonNode parsePage(String host, int status, String text, String note) {
         String page = text == null ? "" : text;
         Matcher m = NEXT_DATA.matcher(page);
         if (status == 403 || !m.find()) {
-            throw new Refused(host + " answered HTTP " + status + " with a page without its data (a bot check?): "
-                    + refusalDetail(page.strip()));
+            throw new Refused(limit(host + " answered HTTP " + status + " with a page without its data (a bot check?): "
+                    + refusalReport(page) + note));
         }
         try {
             JsonNode node = json.readTree(m.group(1));
@@ -235,6 +248,47 @@ final class SearchHttp {
         String text = html.replaceAll("(?is)<(script|style)[^>]*>.*?</\\1>", " ").replaceAll("<[^>]*>", " ")
                 .replaceAll("\\s+", " ").strip();
         return text.length() > 80 ? text.substring(0, 80) : text;
+    }
+
+    static final int MAX_MESSAGE = 1000;
+    static final int SNIPPET = 300;
+
+    /** A make's error stays short: the report is read by people. */
+    static String limit(String message) {
+        if (message == null || message.length() <= MAX_MESSAGE) {
+            return message;
+        }
+        return message.substring(0, MAX_MESSAGE - 3) + "...";
+    }
+
+    static String firstLine(String message) {
+        if (message == null) {
+            return "";
+        }
+        return message.lines().map(String::strip).filter(l -> !l.isEmpty()).findFirst().orElse("");
+    }
+
+    /** What a refusing page was: its title, its length in characters and the start of its visible text. */
+    static String refusalReport(String page) {
+        String html = page == null ? "" : page;
+        Matcher m = TITLE.matcher(html);
+        String title = m.find() ? m.group(1).replaceAll("\\s+", " ").strip() : "";
+        String text = html.replaceAll("(?is)<(script|style)[^>]*>.*?</\\1>", " ").replaceAll("<[^>]*>", " ")
+                .replaceAll("\\s+", " ").strip();
+        return "title \"" + (title.length() > 80 ? title.substring(0, 80) : title) + "\", " + html.length()
+                + " chars, text \"" + (text.length() > SNIPPET ? text.substring(0, SNIPPET) : text) + "\"";
+    }
+
+    /** Where the browser was and what it was (no cookies, headers or tokens). */
+    private static String browserNote(BrowserFetch.Answer a) {
+        StringBuilder note = new StringBuilder();
+        if (a.pageUrl() != null || a.pageTitle() != null) {
+            note.append("; page ").append(a.pageUrl()).append(" \"").append(a.pageTitle()).append("\"");
+        }
+        if (a.browserInfo() != null) {
+            note.append("; browser ").append(a.browserInfo());
+        }
+        return note.toString();
     }
 
     /** The site refused us: a bot check or HTTP 403 instead of data. */

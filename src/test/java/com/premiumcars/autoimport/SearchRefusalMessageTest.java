@@ -32,4 +32,29 @@ class SearchRefusalMessageTest {
     void testRefusalDetail_Null_IsEmpty() {
         assertThat(SearchHttp.refusalDetail(null)).isEmpty();
     }
+
+    @Test
+    void testRefusalReport_CheckPage_TitleLengthAndText() {
+        String page = "<html><title>Security Verification</title><script>x()</script><body>Please  verify\nyou are human</body></html>";
+        assertThat(SearchHttp.refusalReport(page)).isEqualTo("title \"Security Verification\", " + page.length()
+                + " chars, text \"Security Verification Please verify you are human\"");
+    }
+
+    @Test
+    void testRefusalReport_LongText_SnippetTruncated() {
+        String report = SearchHttp.refusalReport("<p>" + "a".repeat(1000) + "</p>");
+        assertThat(report).contains("text \"" + "a".repeat(SearchHttp.SNIPPET) + "\"");
+        assertThat(report).doesNotContain("a".repeat(SearchHttp.SNIPPET + 1));
+    }
+
+    @Test
+    void testLimit_LongMessage_Truncated() {
+        assertThat(SearchHttp.limit("b".repeat(5000))).hasSize(SearchHttp.MAX_MESSAGE).endsWith("...");
+        assertThat(SearchHttp.limit("short")).isEqualTo("short");
+    }
+
+    @Test
+    void testFirstLine_StackTrace_OnlyFirstLine() {
+        assertThat(SearchHttp.firstLine("boom\n  at a\n  at b")).isEqualTo("boom");
+    }
 }
