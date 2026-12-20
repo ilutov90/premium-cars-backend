@@ -23,6 +23,7 @@ import com.microsoft.playwright.Page;
 import com.microsoft.playwright.Playwright;
 import com.microsoft.playwright.PlaywrightException;
 import com.microsoft.playwright.Response;
+import com.microsoft.playwright.options.LoadState;
 import com.microsoft.playwright.options.WaitUntilState;
 import com.premiumcars.config.AppProperties;
 
@@ -63,12 +64,32 @@ public class PlaywrightBrowserFetch implements BrowserFetch, DisposableBean {
     private static final String PASSED_CHECK_JS =
             "() => !/verif|just a moment|robot|captcha|access denied/i.test(document.title || '')";
 
-    private record Site(BrowserContext context, Page page, long[] lastUse) {
+    static final int NAVIGATION_TRIES = 3;
+
+    private record Site(BrowserContext context, Page page, long[] lastUse, String info) {
+    }
+
+    /** The first line of a (Playwright) message: its JS stack trace and call log are left out. */
+    static String firstLine(String message) {
+        if (message == null) {
+            return "";
+        }
+        return message.lines().map(String::strip).filter(l -> !l.isEmpty()).findFirst().orElse("");
+    }
+
+    /** The page navigated or reloaded while the request ran (guazi's check page reloading into the site). */
+    static boolean isNavigation(String message) {
+        if (message == null) {
+            return false;
+        }
+        String m = message.toLowerCase(java.util.Locale.ROOT);
+        return m.contains("execution context was destroyed") || m.contains("navigation");
     }
 
     private final AppProperties props;
     private final boolean headless;
     private final String channel;
+    private String usedChannel = "";
     private final ScheduledExecutorService thread = Executors.newSingleThreadScheduledExecutor(r -> {
         Thread t = new Thread(r, "browser-fetch");
         t.setDaemon(true);
@@ -113,7 +134,7 @@ public class PlaywrightBrowserFetch implements BrowserFetch, DisposableBean {
             throw new IllegalStateException("The browser did not answer in time for " + url);
         } catch (ExecutionException e) {
             Throwable cause = e.getCause();
-            throw new IllegalStateException("The browser could not fetch " + url + ": " + cause.getMessage(), cause);
+            throw new IllegalStateException("The browser could not fetch " + url + ": " + firstLine(cause.getMessage()), cause);
         }
     }
 
@@ -126,13 +147,53 @@ public class PlaywrightBrowserFetch implements BrowserFetch, DisposableBean {
         arg.put("url", url);
         arg.put("body", body == null ? "" : body);
         arg.put("headers", headers == null ? Map.of() : headers);
+        PlaywrightException last = null;
+        for (int attempt = 1; attempt <= NAVIGATION_TRIES; attempt++) {
+            try {
+                @SuppressWarnings("unchecked")
+                Map<String, Object> r = (Map<String, Object>) site.page().evaluate(FETCH_JS, arg);
+                return new Answer(((Number) r.get("status")).intValue(), String.valueOf(r.get("body")),
+                        pageUrl(site.page()), pageTitle(site.page()), site.info());
+            } catch (PlaywrightException e) {
+                if (!isNavigation(e.getMessage())) {
+                    close(startUrl); // the page broke (crashed): opened again next time
+                    throw e;
+                }
+                last = e;
+                log.info("Browser on {}: the page navigated during the request (try {} of {}); waiting for it",
+                        startUrl, attempt, NAVIGATION_TRIES);
+                settle(site.page(), timeoutMs);
+            }
+        }
+        String where = pageUrl(site.page()) + ", title '" + pageTitle(site.page()) + "'";
+        close(startUrl);
+        throw new IllegalStateException("The page kept navigating during the request (" + NAVIGATION_TRIES
+                + " tries, page " + where + "): " + firstLine(last.getMessage()));
+    }
+
+    private void settle(Page page, long timeoutMs) {
         try {
-            @SuppressWarnings("unchecked")
-            Map<String, Object> r = (Map<String, Object>) site.page().evaluate(FETCH_JS, arg);
-            return new Answer(((Number) r.get("status")).intValue(), String.valueOf(r.get("body")));
+            page.waitForLoadState(LoadState.LOAD, new Page.WaitForLoadStateOptions().setTimeout(timeoutMs));
+            page.waitForFunction(PASSED_CHECK_JS, null, new Page.WaitForFunctionOptions().setTimeout(timeoutMs));
         } catch (PlaywrightException e) {
-            close(startUrl); // the page broke (navigated away, crashed): opened again next time
-            throw e;
+            log.info("Browser: the page did not settle ({})", firstLine(e.getMessage()));
+        }
+        page.waitForTimeout(1500);
+    }
+
+    private static String pageUrl(Page page) {
+        try {
+            return page.url();
+        } catch (PlaywrightException e) {
+            return "?";
+        }
+    }
+
+    private static String pageTitle(Page page) {
+        try {
+            return page.title();
+        } catch (PlaywrightException e) {
+            return "?";
         }
     }
 
@@ -170,12 +231,31 @@ public class PlaywrightBrowserFetch implements BrowserFetch, DisposableBean {
             log.warn("Browser on {}: the page still looks like a check after {} s (title '{}')", startUrl,
                     timeoutMs / 1000, page.title());
         }
+        try {
+            page.waitForLoadState(LoadState.LOAD, new Page.WaitForLoadStateOptions().setTimeout(timeoutMs));
+        } catch (PlaywrightException e) {
+            log.info("Browser on {}: the page did not finish loading ({})", startUrl, firstLine(e.getMessage()));
+        }
         page.waitForTimeout(1500); // the site's own scripts set their cookies
         log.info("Browser opened {} for its API: HTTP {}, title '{}'", startUrl, main == null ? "?" : main.status(),
                 page.title());
-        site = new Site(context, page, new long[] {System.currentTimeMillis()});
+        site = new Site(context, page, new long[] {System.currentTimeMillis()}, describe(page));
         sites.put(startUrl, site);
         return site;
+    }
+
+    /** One line about the browser (no cookies, headers or tokens). */
+    private String describe(Page page) {
+        String webdriver = "?";
+        String agent = "?";
+        try {
+            webdriver = String.valueOf(page.evaluate("() => navigator.webdriver"));
+            agent = String.valueOf(page.evaluate("() => navigator.userAgent"));
+        } catch (PlaywrightException e) {
+            log.info("Browser: could not read navigator ({})", firstLine(e.getMessage()));
+        }
+        return (usedChannel.isEmpty() ? "chromium" : usedChannel) + " " + browser.version()
+                + (headless ? " headless" : " in a window") + ", webdriver=" + webdriver + ", UA " + agent;
     }
 
     /**
@@ -186,14 +266,16 @@ public class PlaywrightBrowserFetch implements BrowserFetch, DisposableBean {
         String wanted = channel.isEmpty() ? PlaywrightPageRenderer.FULL_CHROMIUM : channel;
         try {
             Browser b = playwright.chromium().launch(visitorOptions(headless, wanted));
+            usedChannel = wanted;
             log.info("Browser for the sites' APIs: {} {} ({})", wanted, b.version(),
                     headless ? "headless" : "in a window");
             return b;
         } catch (PlaywrightException e) {
             log.warn("Browser channel '{}' did not start ({}); using Playwright's default Chromium", wanted,
-                    e.getMessage().lines().findFirst().orElse(""));
+                    firstLine(e.getMessage()));
         }
         Browser b = playwright.chromium().launch(visitorOptions(headless, null));
+        usedChannel = "";
         log.info("Browser for the sites' APIs: Chromium {} ({})", b.version(), headless ? "headless" : "in a window");
         return b;
     }

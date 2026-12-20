@@ -9,8 +9,17 @@ import java.util.Map;
  */
 public interface BrowserFetch {
 
-    /** @param status the HTTP status; body the answer as text */
-    record Answer(int status, String body) {
+    /**
+     * @param status      the HTTP status; body the answer as text
+     * @param pageUrl     the page the request was made from, as it was afterwards (diagnostics; may be null)
+     * @param pageTitle   that page's title (diagnostics; may be null)
+     * @param browserInfo one line about the browser: version, headless, webdriver, user agent (diagnostics; may be null)
+     */
+    record Answer(int status, String body, String pageUrl, String pageTitle, String browserInfo) {
+
+        public Answer(int status, String body) {
+            this(status, body, null, null, null);
+        }
     }
 
     /** The headless browser is configured (app.importer.browser.enabled). */
