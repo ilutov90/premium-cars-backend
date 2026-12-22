@@ -81,13 +81,6 @@ public class PublicCarController {
         return Map.of("slug", carService.publicSlug(id));
     }
 
-    /** The public cars posted to Instagram, the most recently posted first: the page linked from the profile. */
-    @GetMapping("/instagram/cars")
-    public PageResponse<CarSummary> instagramCars(@RequestParam(defaultValue = "0") int page,
-                                                  @RequestParam(defaultValue = "24") int size) {
-        return carService.instagramCars(page, size);
-    }
-
     /** The public cars for the site's sitemap, by id: {@code /api/public/sitemap/cars?page=0&size=5000}. */
     @GetMapping("/sitemap/cars")
     public SitemapPage sitemapCars(@RequestParam(defaultValue = "0") int page,

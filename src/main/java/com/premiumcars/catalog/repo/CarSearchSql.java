@@ -76,13 +76,6 @@ final class CarSearchSql {
         return b;
     }
 
-    /** The public cars posted to Instagram (the page linked from the Instagram profile). */
-    static CarSearchSql onInstagram(Collection<CarStatus> statuses) {
-        CarSearchSql b = build(null, statuses, false);
-        b.where.append(" AND EXISTS (SELECT 1 FROM social_post sp WHERE sp.car_id = c.id AND sp.network = 'INSTAGRAM')");
-        return b;
-    }
-
     /** Our site's address of a car, ".../cars/{slug}": what an admin copies from the page a customer saw. */
     private static final Pattern SITE_LINK = Pattern.compile("/cars/([a-z0-9][a-z0-9-]*)");
     /** The car's number as the car page shows it ("Обява № 29538"): "29538", "#29538", "№ 29538". */
