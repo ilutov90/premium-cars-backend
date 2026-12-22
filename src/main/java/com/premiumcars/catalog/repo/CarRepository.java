@@ -100,6 +100,14 @@ public class CarRepository {
                 .single();
     }
 
+    /** The slug of the public car with this number (id), for the short links in the posts. */
+    public Optional<String> findPublicSlug(long id) {
+        return jdbc.sql("SELECT slug FROM car WHERE id = :id AND status IN ('PUBLISHED', 'RESERVED')")
+                .param("id", id)
+                .query(String.class)
+                .optional();
+    }
+
     public Optional<Car> findBySlug(String slug) {
         return jdbc.sql(SELECT_CAR + "WHERE c.slug = :slug")
                 .param("slug", slug)
@@ -319,6 +327,11 @@ public class CarRepository {
 
     public CarPage search(CarFilter filter, Collection<CarStatus> statuses, CarSort sort, int page, int size) {
         return search(CarSearchSql.of(filter, statuses), sort, page, size);
+    }
+
+    /** The public cars posted to Instagram, the most recently posted first. */
+    public CarPage searchInstagram(Collection<CarStatus> statuses, int page, int size) {
+        return search(CarSearchSql.onInstagram(statuses), CarSort.INSTAGRAM_POSTED, page, size);
     }
 
     /** Like {@link #search}, but the text also matches the source listing's URL and id (admin only). */

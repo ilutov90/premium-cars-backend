@@ -148,4 +148,14 @@ class CarSearchSqlTest {
     private static CarFilter text(String q) {
         return new CarFilter(q, null, null, null, null, null, null, null, null, null, null);
     }
+
+    @Test
+    void testOnInstagram_page_onlyInstagramPostsNewestPostFirst() {
+        var sql = CarSearchSql.onInstagram(PUBLIC).page(CarSort.INSTAGRAM_POSTED, 0, 24);
+
+        assertThat(sql.text())
+                .contains("c.status IN (:statuses)", "sp.network = 'INSTAGRAM'",
+                        "ORDER BY (SELECT max(sp.created_at) FROM social_post sp");
+        assertThat(sql.params()).containsEntry("statuses", List.of("PUBLISHED", "RESERVED"));
+    }
 }
