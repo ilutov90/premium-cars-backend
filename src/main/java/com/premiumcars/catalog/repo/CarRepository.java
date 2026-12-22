@@ -329,11 +329,6 @@ public class CarRepository {
         return search(CarSearchSql.of(filter, statuses), sort, page, size);
     }
 
-    /** The public cars posted to Instagram, the most recently posted first. */
-    public CarPage searchInstagram(Collection<CarStatus> statuses, int page, int size) {
-        return search(CarSearchSql.onInstagram(statuses), CarSort.INSTAGRAM_POSTED, page, size);
-    }
-
     /** Like {@link #search}, but the text also matches the source listing's URL and id (admin only). */
     public CarPage searchAdmin(CarFilter filter, Collection<CarStatus> statuses, CarSort sort, int page, int size) {
         return search(CarSearchSql.forAdmin(filter, statuses), sort, page, size);

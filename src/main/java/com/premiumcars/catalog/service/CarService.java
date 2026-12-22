@@ -148,15 +148,6 @@ public class CarService {
         return search(filter, PUBLIC_STATUSES, CarSort.fromParam(sort), page, size);
     }
 
-    /** The public cars posted to Instagram, the most recently posted first (the page in the Instagram profile). */
-    @Transactional(readOnly = true)
-    public PageResponse<CarSummary> instagramCars(int page, int size) {
-        int p = Math.max(page, 0);
-        int s = Math.min(Math.max(size, 1), MAX_PAGE_SIZE);
-        CarPage result = cars.searchInstagram(PUBLIC_STATUSES, p, s);
-        return PageResponse.of(result.rows(), p, s, result.total(), mapper::toSummary);
-    }
-
     /** The slug of the public car with this number: the short link "/k/{id}" of the posts. */
     @Transactional(readOnly = true)
     public String publicSlug(long id) {

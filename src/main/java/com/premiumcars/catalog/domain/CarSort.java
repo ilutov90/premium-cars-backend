@@ -13,10 +13,7 @@ public enum CarSort {
     /** Admin list: most recently edited first. */
     UPDATED("c.updated_at DESC, c.id DESC"),
     /** Admin list: most recently imported or added first. */
-    CREATED("c.created_at DESC, c.id DESC"),
-    /** The Instagram page: the car posted to Instagram most recently first (only with {@code CarSearchSql.onInstagram}). */
-    INSTAGRAM_POSTED("(SELECT max(sp.created_at) FROM social_post sp WHERE sp.car_id = c.id"
-            + " AND sp.network = 'INSTAGRAM') DESC NULLS LAST, c.id DESC");
+    CREATED("c.created_at DESC, c.id DESC");
 
     private final String orderBy;
 
