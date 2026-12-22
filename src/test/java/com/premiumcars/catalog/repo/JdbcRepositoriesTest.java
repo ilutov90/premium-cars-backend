@@ -464,6 +464,30 @@ class JdbcRepositoriesTest {
     }
 
     @Test
+    void testInstagramCars_postedAndUnpostedCars_listsOnlyPublicInstagramOnesWithTheirNumber() {
+        String url = "https://www.autowini.com/test/" + UUID.randomUUID();
+        var imported = new ImportedCar("IG1", null, CarSpecs.builder().title("Kia Sportage 2024").build(),
+                new BigDecimal("20000"), "EUR", List.of(), List.of());
+        AdminCar posted = carService.createDraft(imported, CarSource.AUTOWINI, url);
+        AdminCar other = carService.createDraft(imported, CarSource.AUTOWINI, url + "-2");
+        socialPosts.insert(posted.id(), SocialNetwork.INSTAGRAM, "media-ig1", null, 8);
+        socialPosts.insert(other.id(), SocialNetwork.FACEBOOK, "PAGE_IG1", null, 8);
+
+        assertThat(carService.instagramCars(0, 100).items()).noneMatch(c -> c.id().equals(posted.id()));
+        assertThatThrownBy(() -> carService.publicSlug(posted.id())).isInstanceOf(NotFoundException.class);
+
+        carService.changeStatus(posted.id(), CarStatus.PUBLISHED);
+        carService.changeStatus(other.id(), CarStatus.PUBLISHED);
+
+        assertThat(carService.instagramCars(0, 100).items()).extracting(CarSummary::id)
+                .contains(posted.id()).doesNotContain(other.id());
+        assertThat(carService.publicSlug(posted.id())).isEqualTo(posted.slug());
+
+        carService.delete(posted.id());
+        carService.delete(other.id());
+    }
+
+    @Test
     void socialPostsAreRecordedPerCarAndGoWithTheCar() {
         String url = "https://www.autowini.com/test/" + UUID.randomUUID();
         var imported = new ImportedCar("IC2", null, CarSpecs.builder().title("Kia Sportage 2024").build(),
