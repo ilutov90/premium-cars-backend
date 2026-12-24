@@ -136,6 +136,14 @@ public class AutoImportController {
         return service.publishDrafts(source);
     }
 
+    /** The source's cars that still lack photos of their listing (they are completed by themselves). */
+    @GetMapping("/{source}/missing-photos")
+    public PageResponse<com.premiumcars.catalog.repo.CarPhotoGapRepository.Gap> missingPhotos(
+            @PathVariable CarSource source, @RequestParam(defaultValue = "0") int page,
+            @RequestParam(defaultValue = "50") int size) {
+        return service.missingPhotos(source, page, size);
+    }
+
     /** How many cars of the source are on the site or drafts. */
     @GetMapping("/{source}/check")
     public AutoImportListingRepository.CatalogCheck check(@PathVariable CarSource source) {

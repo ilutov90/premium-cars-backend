@@ -18,6 +18,7 @@ import com.premiumcars.autoimport.AutoImportTypes.CatalogModel;
 import com.premiumcars.autoimport.AutoImportTypes.SourceFilters;
 import com.premiumcars.catalog.domain.CarSource;
 import com.premiumcars.common.PageResponse;
+import com.premiumcars.importing.source.autowini.AutowiniClient;
 
 /** Requests and responses of {@code /api/admin/auto-import} (mirrored in the frontend's types.ts). */
 public final class AutoImportDtos {
@@ -52,9 +53,22 @@ public final class AutoImportDtos {
      * @param queue       listings per state: QUEUED, IMPORTED, FAILED
      * @param pausedUntil the site refused us (HTTP 403/429): its queue waits until then; null when not paused
      * @param runsHere    this server imports the site (app.auto-import.sources); false = another server does
+     * @param photos      the source's cars that lack photos of their listing; null for a source that shows us all
      */
     public record SourceView(CarSource source, boolean enabled, SourceFilters filters, List<BrandView> brands,
-                             Map<String, Integer> queue, Instant pausedUntil, boolean runsHere) {
+                             Map<String, Integer> queue, Instant pausedUntil, boolean runsHere,
+                             PhotoGaps photos) {
+    }
+
+    /**
+     * Cars imported with fewer photos than their listing has (autowini shows visitors 5).
+     *
+     * @param waiting    still incomplete, asked again by themselves
+     * @param stuck      of them, asked 3 times or more without getting them all
+     * @param completed  completed in the last 7 days
+     * @param signIn     this server's last sign-in to the source; null when it made none
+     */
+    public record PhotoGaps(int waiting, int stuck, int completed, AutowiniClient.SignIn signIn) {
     }
 
     /** @param excludedFuels the whole make's fuel types not imported (no model chosen) */

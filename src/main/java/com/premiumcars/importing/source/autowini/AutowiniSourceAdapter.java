@@ -32,10 +32,9 @@ import com.premiumcars.media.ImageDownloader;
 import com.premiumcars.media.ImageDownloader.DownloadedImage;
 
 /**
- * autowini.com (South Korea). Pages are read with a logged-in session ({@link AutowiniClient}).
- * Prices are shown only to some members: when the logged-in account may see it, the price is the one autowini
- * shows buyers (BIS price, USD, FOB Incheon), from the desktop page or (when that is refused) autowini's API;
- * otherwise the admin enters it on import.
+ * autowini.com (South Korea). Pages and prices are read signed out, only the photos after the first 5 need a
+ * member's session ({@link AutowiniClient}). The price is the one autowini shows buyers (BIS price, USD, FOB Incheon),
+ * from its API or, without it, the desktop page; when there is none the admin enters it on import.
  */
 @Component
 @Order(20)
@@ -278,10 +277,16 @@ public class AutowiniSourceAdapter implements SourceAdapter {
             warnings.add("autowini shows a discount of " + page.currency() + " " + page.discount().toPlainString()
                     + " on this car; the price above is without it.");
         }
-        List<String> images = allImages(id, page.images(), AutowiniPageParser.totalImageCount(listing.html()),
-                warnings);
+        Photos photos = allImages(id, page.images(), AutowiniPageParser.totalImageCount(listing.html()), warnings);
         return new ImportedCar(page.itemId(), page.fields().get("location"), specs, page.price(), page.currency(),
-                images, warnings);
+                photos.urls(), warnings, photos.total());
+    }
+
+    /** What autowini shows visitors since Dec 2026. */
+    static final int VISITOR_PHOTOS = 5;
+
+    /** @param total how many photos autowini says the listing has; 0 = it did not say, there may be more */
+    record Photos(List<String> urls, int total) {
     }
 
     /**
@@ -289,9 +294,10 @@ public class AutowiniSourceAdapter implements SourceAdapter {
      * 2026 the page carries only the first 5 for everybody), all of them from autowini's API
      * ({@link AutowiniClient#itemImages}), the page's as the fallback.
      */
-    List<String> allImages(String listingId, List<String> pageImages, int total, List<String> warnings) {
-        if (total <= pageImages.size()) {
-            return pageImages;
+    Photos allImages(String listingId, List<String> pageImages, int total, List<String> warnings) {
+        boolean unknown = total == 0 && pageImages.size() <= VISITOR_PHOTOS;
+        if (total <= pageImages.size() && !unknown) {
+            return new Photos(pageImages, pageImages.size());
         }
         AutowiniClient.ItemImages api;
         try {
@@ -306,6 +312,6 @@ public class AutowiniSourceAdapter implements SourceAdapter {
             log.warn("autowini {}: only {} of {} photos could be read", listingId, chosen.size(), of);
             warnings.add("Only " + chosen.size() + " of the listing's " + of + " photos could be read from autowini.");
         }
-        return chosen;
+        return new Photos(chosen, unknown && api == null ? 0 : of);
     }
 }

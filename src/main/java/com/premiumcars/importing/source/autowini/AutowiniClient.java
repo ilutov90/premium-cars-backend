@@ -13,33 +13,24 @@ import java.net.http.HttpClient;
 import java.net.http.HttpRequest;
 import java.net.http.HttpResponse;
 import java.nio.charset.StandardCharsets;
-import java.security.MessageDigest;
-import java.security.NoSuchAlgorithmException;
-import java.security.SecureRandom;
 import java.time.Duration;
 import java.time.Instant;
-import java.util.Base64;
 import java.util.ArrayList;
 import java.util.HashSet;
-import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Locale;
 import java.util.Map;
 import java.util.Set;
-import java.util.UUID;
 import java.util.regex.Matcher;
 import java.util.regex.Pattern;
-import java.util.stream.Collectors;
 import java.util.zip.GZIPInputStream;
 import java.util.zip.Inflater;
 import java.util.zip.InflaterInputStream;
 import java.util.zip.ZipException;
 
-import org.jsoup.Jsoup;
-import org.jsoup.nodes.Document;
-import org.jsoup.nodes.Element;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
+import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.stereotype.Component;
 
 import com.fasterxml.jackson.databind.JsonNode;
@@ -47,62 +38,94 @@ import com.fasterxml.jackson.databind.ObjectMapper;
 import com.premiumcars.common.BadRequestException;
 import com.premiumcars.importing.SourceBlockedException;
 import com.premiumcars.config.AppProperties;
+import com.premiumcars.importing.browser.BrowserFetch;
 import com.premiumcars.importing.browser.PageRenderer.BrowserCookie;
 
 /**
- * Logged-in HTTP session with autowini.com. Port of AutowiniScraper.login() from autowini_poster_parallel.py.
+ * HTTP client of autowini.com. Listing pages, prices and the euro rate are read signed out, as any visitor sees them;
+ * only a listing's photos after the first 5 need a member's session ({@link #itemImages}).
  * <p>
- * Autowini signs in through Keycloak (OAuth2 SSO on a separate auth host): start the flow on autowini, read the
- * Keycloak form (or {@code kcContext.loginAction}), post the credentials, follow the redirects back. The session
- * lives in this bean's cookie jar (memory only); it logs in lazily on the first import and again when a page
- * shows the login form. Credentials come from configuration ({@code AUTOWINI_USER} / {@code AUTOWINI_PASS}),
- * never from the database.
+ * Since 23 Dec 2026 autowini signs in on its own page ({@code /members/sign-in}, no Keycloak any more): JSON
+ * {@code POST v2api /auth/web/sessions}, whose answer sets the session cookies, renewed by {@code …/refresh}. The
+ * session lives in this bean's cookie jar (memory only). When autowini's bot protection refuses the plain request, the
+ * sign-in and the requests that need it are made by the browser on autowini's own page ({@link BrowserFetch}; used
+ * with autowini's permission, arranged by the owner). A failed sign-in is not repeated for a while, so a wrong
+ * password never locks the account. Credentials come from configuration ({@code AUTOWINI_USER} /
+ * {@code AUTOWINI_PASS}); they, the cookies and the answers of the sign-in are never logged.
  */
 @Component
 public class AutowiniClient {
 
     private static final Logger log = LoggerFactory.getLogger(AutowiniClient.class);
 
-    static final String LOGIN_URL = "https://www.autowini.com/loginProcess";
-    static final String LOGIN_PAGE = "https://www.autowini.com/joinfree/login";
-    static final String OAUTH_INIT = "https://www.autowini.com/oauth2/authorization/keycloak";
-    /** autowini's API behind its pages (the mobile listing page reads the price from it). */
+    static final String SIGN_IN_PAGE = "https://www.autowini.com/members/sign-in";
+    /** autowini's API behind its pages. */
     static final String V2_API = "https://v2api.autowini.com";
+    private static final String SESSIONS = "/auth/web/sessions";
     private static final ObjectMapper JSON = new ObjectMapper();
-    private static final Pattern LOGIN_ACTION = Pattern.compile("\"loginAction\"\\s*:\\s*\"([^\"]+)\"");
-    /** autowini's Keycloak (OpenID Connect) and the public client its pages use for v2api's Bearer token. */
-    static final String KC = "https://k1wp8i-auth.tradewini.com/realms/wini/protocol/openid-connect";
-    static final String KC_CLIENT = "autowini-web";
-    static final String KC_REDIRECT = "https://www.autowini.com/silent-check-sso.html";
-    private static final SecureRandom RANDOM = new SecureRandom();
+
+    /** At least this long between two refreshes of the session. */
+    static final Duration REFRESH_GAP = Duration.ofMinutes(2);
+    /** A session that ended is replaced by a new sign-in at most this often. */
+    static final Duration SIGN_IN_GAP = Duration.ofMinutes(5);
+    /** A session that works but shows too few photos (autowini's own count may be wrong) is replaced this often. */
+    static final Duration DOUBT_GAP = Duration.ofMinutes(30);
+
+    /** Why the last sign-in failed; the admin panel words it. */
+    public enum Problem {
+        NOT_CONFIGURED(Duration.ofHours(1)),
+        WRONG_PASSWORD(Duration.ofHours(6)),
+        PASSWORD_CHANGE(Duration.ofHours(6)),
+        TOO_MANY_ATTEMPTS(Duration.ofHours(2)),
+        REFUSED(Duration.ofHours(1)),
+        FAILED(Duration.ofMinutes(30));
+
+        final Duration pause;
+
+        Problem(Duration pause) {
+            this.pause = pause;
+        }
+    }
+
+    /**
+     * The last sign-in.
+     *
+     * @param at      when it was made
+     * @param problem null when it worked
+     * @param retryAt a failed one is not repeated before this
+     * @param browser it was made by the browser
+     */
+    public record SignIn(Instant at, Problem problem, Instant retryAt, boolean browser) {
+    }
 
     private final AppProperties props;
+    private final BrowserFetch browser;
+    private final String api;
     private final CookieManager cookies = new CookieManager(null, CookiePolicy.ACCEPT_ALL);
     private final HttpClient http;
-    /** The same cookie jar without following redirects: the silent check-SSO's code is in a Location header. */
-    private final HttpClient noRedirect;
-    private volatile boolean loggedIn;
-    /** v2api's Bearer token and its refresh token (never logged). */
-    private volatile String accessToken;
-    private volatile String refreshToken;
-    private volatile Instant accessExpires = Instant.EPOCH;
-    /** After a failed try no new token is asked until then (no login on every listing while autowini refuses). */
-    private volatile Instant noTokenUntil = Instant.EPOCH;
-    static final Duration NO_TOKEN_PAUSE = Duration.ofMinutes(30);
+    private volatile boolean signedIn;
+    /** The session is in the browser, not in this client's cookie jar. */
+    private volatile boolean viaBrowser;
+    /** Grows with every new or refreshed session, so lanes that found the same one ended renew it once. */
+    private volatile int generation;
+    private volatile Instant signedInAt = Instant.EPOCH;
+    private volatile Instant refreshedAt = Instant.EPOCH;
+    private volatile SignIn lastSignIn;
 
-    public AutowiniClient(AppProperties props) {
+    @Autowired
+    public AutowiniClient(AppProperties props, BrowserFetch browser) {
+        this(props, browser, V2_API);
+    }
+
+    AutowiniClient(AppProperties props, BrowserFetch browser, String api) {
         this.props = props;
+        this.browser = browser;
+        this.api = api;
         this.http = HttpClient.newBuilder()
                 .cookieHandler(cookies)
                 // HTTP/1.1 like Python requests, which the site accepts; some CDN rules treat HTTP/2 clients differently
                 .version(HttpClient.Version.HTTP_1_1)
                 .followRedirects(HttpClient.Redirect.ALWAYS)
-                .connectTimeout(Duration.ofSeconds(props.importer().timeoutSeconds()))
-                .build();
-        this.noRedirect = HttpClient.newBuilder()
-                .cookieHandler(cookies)
-                .version(HttpClient.Version.HTTP_1_1)
-                .followRedirects(HttpClient.Redirect.NEVER)
                 .connectTimeout(Duration.ofSeconds(props.importer().timeoutSeconds()))
                 .build();
     }
@@ -117,11 +140,11 @@ public class AutowiniClient {
     }
 
     /**
-     * HTML of a listing page, logged in. Falls back to the mobile site when the desktop one answers 403. Not
-     * synchronized: the import queue reads several autowini listings at once (only the login is one at a time).
+     * HTML of a listing page, as a visitor sees it. Falls back to the mobile site when the desktop one answers 403;
+     * signs in only when autowini asks for it. Not synchronized: the import queue reads several autowini listings at
+     * once (only the sign-in is one at a time).
      */
     public Listing fetchListing(String desktopUrl, String mobileUrl) {
-        ensureLoggedIn();
         Page page = get(desktopUrl);
         log.info("autowini listing {}: HTTP {}", desktopUrl, page.status());
         boolean mobile = false;
@@ -130,11 +153,14 @@ public class AutowiniClient {
             mobile = true;
             log.info("autowini mobile listing {}: HTTP {}", mobileUrl, page.status());
         }
-        if (looksLikeLogin(page)) {
-            log.info("autowini session expired, logging in again");
-            relogin();
-            page = get(desktopUrl);
+        if (asksToSignIn(page)) {
+            log.info("autowini shows {} to members only, signing in", desktopUrl);
+            page = signIn() ? asMember(desktopUrl) : page;
             mobile = false;
+            if (page == null || asksToSignIn(page)) {
+                throw new BadRequestException("autowini shows this listing to signed-in members only, and the sign-in"
+                        + " did not work: " + desktopUrl);
+            }
         }
         if (SourceBlockedException.blocking(page.status())) {
             // the desktop and the mobile site both refused: autowini's bot protection, not this listing
@@ -149,7 +175,7 @@ public class AutowiniClient {
 
     /**
      * A listing's price as autowini's pages show it, from the API the mobile page uses
-     * ({@code GET /detail/v1/items/{id}} with the login's {@code token} cookie as Bearer token).
+     * ({@code GET /detail/v1/items/{id}}).
      *
      * @param bisPrice        the price shown to buyers ("FOB, Incheon"), USD
      * @param discountedPrice the price after an event discount, when autowini shows one; null otherwise
@@ -158,39 +184,83 @@ public class AutowiniClient {
     }
 
     /**
-     * The mobile page's script sends {@code Authorization: Bearer <cookie token>} only when that cookie exists (it
-     * does not for this account: the API answers without it) and the selected country from {@code COUNTRY_INFO}.
+     * Signed out: autowini shows the price to visitors. When it hides one, it is asked once more as a member.
      *
      * Not synchronized: the nightly price check asks for several listings at once (the client and its cookie jar
-     * are thread-safe; only the login is one at a time).
+     * are thread-safe; only the sign-in is one at a time).
      *
-     * @return null when the API gives no price (refused, price hidden for the member, unexpected answer)
+     * @return null when the API gives no price (refused, price hidden, unexpected answer)
      */
     public ApiPrices itemPrices(String listingId) {
-        ensureLoggedIn();
-        HttpRequest.Builder request = base(V2_API + "/detail/v1/items/" + enc(listingId))
-                .setHeader("Accept", "application/json")
-                .header("Origin", "https://m.autowini.com")
-                .header("Referer", "https://m.autowini.com/");
-        String token = cookie("token");
-        if (token != null) {
-            request.header("Authorization", "Bearer " + (token.regionMatches(true, 0, "Bearer ", 0, 7)
-                    ? token.substring(7) : token));
+        String url = api + "/detail/v1/items/" + enc(listingId);
+        boolean asMember = signedIn;
+        Page page = visitorOrMember(url, "https://m.autowini.com");
+        ApiPrices prices = prices(listingId, page);
+        if (prices == null && page.status() == 200 && !asMember && signIn()) {
+            Page again = asMember(url);
+            prices = again == null ? null : prices(listingId, again);
         }
+        return prices;
+    }
+
+    private ApiPrices prices(String listingId, Page page) {
+        if (page.status() != 200) {
+            log.info("autowini API item {}: HTTP {}: {}", listingId, page.status(), snippet(page.body()));
+            return null;
+        }
+        ApiPrices prices = parsePrices(page.body());
+        log.info("autowini API item {}: HTTP 200, price {}", listingId,
+                prices == null ? "not shown" : "USD " + prices.bisPrice().toPlainString());
+        return prices;
+    }
+
+    /** A GET of autowini's API with whatever session the cookie jar has; one that ended is renewed or forgotten. */
+    private Page visitorOrMember(String url, String origin) {
+        int seen = generation;
+        Page page = send(apiGet(url, origin));
+        if (page.status() == 401) {
+            if (!signedIn || viaBrowser || !renew(seen)) {
+                forgetSession(seen);
+            }
+            page = send(apiGet(url, origin));
+            if (page.status() == 401) {
+                // renewed, and still not taken
+                forgetSession(generation);
+                page = send(apiGet(url, origin));
+            }
+        }
+        return page;
+    }
+
+    private HttpRequest apiGet(String url, String origin) {
+        HttpRequest.Builder request = base(url)
+                .setHeader("Accept", "application/json")
+                .header("wini-select-language", "en")
+                .header("Origin", origin)
+                .header("Referer", origin + "/");
         String country = countrySubCode(cookie("COUNTRY_INFO"));
         if (country != null) {
             request.header("wini-code-select-country", country);
         }
-        Page page = send(request.GET().build());
-        if (page.status() != 200) {
-            log.info("autowini API item {}: HTTP {} (token: {}, country: {}): {}", listingId, page.status(),
-                    token != null, country, snippet(page.body()));
+        return request.GET().build();
+    }
+
+    /** A GET with the member's session, wherever it is; null when the browser could not make it. */
+    private Page asMember(String url) {
+        if (!viaBrowser) {
+            return url.startsWith(api) ? visitorOrMember(url, "https://www.autowini.com") : get(url);
+        }
+        return inBrowser("GET", url, null, Map.of("Accept", "application/json, text/html"));
+    }
+
+    private Page inBrowser(String method, String url, String body, Map<String, String> headers) {
+        try {
+            BrowserFetch.Answer a = browser.fetch(SIGN_IN_PAGE, method, url, body, headers);
+            return new Page(a.status(), url, a.body() == null ? "" : a.body());
+        } catch (IllegalStateException e) {
+            log.info("autowini in the browser: {}", e.getMessage());
             return null;
         }
-        ApiPrices prices = parsePrices(page.body());
-        log.info("autowini API item {}: HTTP 200 (token: {}, country: {}), price {}", listingId, token != null,
-                country, prices == null ? "not shown" : "USD " + prices.bisPrice().toPlainString());
-        return prices;
     }
 
     /**
@@ -201,7 +271,7 @@ public class AutowiniClient {
      * @return null when autowini does not answer with a usable rate
      */
     public synchronized BigDecimal usdToEurRate() {
-        HttpRequest request = base(V2_API + "/exchanges/current-rate?from=USD&to=EUR")
+        HttpRequest request = base(api + "/exchanges/current-rate?from=USD&to=EUR")
                 .setHeader("Accept", "application/json")
                 .header("Content-Type", "application/json")
                 .header("Origin", "https://www.autowini.com")
@@ -301,20 +371,14 @@ public class AutowiniClient {
         return null;
     }
 
-    /** Names only (no values), to see in the logs what the login left. */
-    private List<String> cookieNames() {
-        return cookies.getCookieStore().getCookies().stream().map(HttpCookie::getName).distinct().toList();
-    }
-
     /**
-     * The logged-in client, for downloading photos: imagebox.autowini.com wants the session cookies, like the
-     * Python script, which downloads photos with the same requests.Session it logged in with.
+     * This client with its cookies, for downloading photos (imagebox.autowini.com wants the cookies of the pages).
      */
     public HttpClient sessionClient() {
         return http;
     }
 
-    /** The session cookies, to carry the login into the headless browser. */
+    /** The cookies, to carry them into the headless browser that loads photos. */
     public synchronized List<BrowserCookie> browserCookies() {
         List<BrowserCookie> out = new ArrayList<>();
         Set<String> seen = new HashSet<>();
@@ -341,50 +405,48 @@ public class AutowiniClient {
     }
 
     /**
-     * All photos of a listing. Since Dec 2026 the listing page carries only the first 5 for everybody; the rest come
-     * from {@code GET v2api /detail/items/{id}/content} with a Keycloak access token of the {@code autowini-web}
-     * client ({@link #accessToken()}); without one it gives the same 5. When it still gives fewer than its total, the
-     * token is dropped and a new one asked once.
+     * All photos of a listing. autowini shows visitors the first 5 only (since Dec 2026); the rest come from
+     * {@code GET v2api /detail/items/{id}/content} with a member's session. When a session still shows fewer than
+     * autowini's total, it is renewed and asked again; when there is none, the first 5 are what this gives.
      *
      * @return null when the API does not answer with photos
+     * @throws SourceBlockedException when autowini refuses the server and no photos were read
      */
     public ItemImages itemImages(String listingId) {
-        String token = accessToken();
-        ItemImages images = contentImages(listingId, token);
-        if (token != null && images != null && images.urls().size() < images.total()) {
-            log.info("autowini content {}: {} of {} photos; asking a new token", listingId, images.urls().size(),
-                    images.total());
-            dropToken();
-            ItemImages again = contentImages(listingId, accessToken());
-            if (again != null && again.urls().size() > images.urls().size()) {
-                images = again;
+        String url = api + "/detail/items/" + enc(listingId) + "/content";
+        ItemImages best = null;
+        Page last = null;
+        for (int round = 0; round < 3; round++) {
+            boolean member = signIn();
+            int seen = generation;
+            Page page = member ? asMember(url) : visitorOrMember(url, "https://www.autowini.com");
+            if (member && !viaBrowser && page != null && refused(page) && toBrowser(seen)) {
+                continue;
+            }
+            last = page;
+            ItemImages images = photos(listingId, page);
+            if (images != null && (best == null || images.urls().size() > best.urls().size())) {
+                best = images;
+            }
+            if (!member || images != null && images.urls().size() >= images.total() || !renew(seen)) {
+                break;
             }
         }
-        return images;
+        if (best == null && last != null && SourceBlockedException.blocking(last.status())) {
+            throw new SourceBlockedException(last.status(),
+                    "autowini returned HTTP " + last.status() + " for the photos of " + listingId);
+        }
+        return best;
     }
 
-    private ItemImages contentImages(String listingId, String token) {
-        HttpRequest.Builder request = base(V2_API + "/detail/items/" + enc(listingId) + "/content")
-                .setHeader("Accept", "application/json")
-                .header("wini-select-language", "en")
-                .header("Origin", "https://www.autowini.com")
-                .header("Referer", "https://www.autowini.com/");
-        if (token != null) {
-            request.header("Authorization", "Bearer " + token);
-        }
-        String country = countrySubCode(cookie("COUNTRY_INFO"));
-        if (country != null) {
-            request.header("wini-code-select-country", country);
-        }
-        Page page = send(request.GET().build());
-        if (page.status() != 200) {
-            log.info("autowini content {}: HTTP {}: {}", listingId, page.status(), snippet(page.body()));
+    private static ItemImages photos(String listingId, Page page) {
+        if (page == null || page.status() != 200) {
+            log.info("autowini content {}: {}", listingId, page == null ? "no answer" : "HTTP " + page.status());
             return null;
         }
         ItemImages images = parseItemImages(page.body());
-        if (images == null) {
-            log.info("autowini content {}: no photos in the answer: {}", listingId, snippet(page.body()));
-        }
+        log.info("autowini content {}: {}", listingId, images == null ? "no photos in the answer"
+                : images.urls().size() + " of " + images.total() + " photos");
         return images;
     }
 
@@ -425,279 +487,170 @@ public class AutowiniClient {
         return v == null || v.isBlank() ? null : v.trim();
     }
 
-    /**
-     * A Keycloak access token for v2api, as the pages' keycloak-js gets it: the kept one while it is valid, else by
-     * its refresh token, else a silent check-SSO (authorization code + PKCE, {@code prompt=none}) on the login's SSO
-     * cookies, else after logging in again. Null when none can be had (then v2api answers as to a visitor).
-     */
-    synchronized String accessToken() {
-        ensureLoggedIn();
-        if (accessToken != null && Instant.now().isBefore(accessExpires.minusSeconds(60))) {
-            return accessToken;
-        }
-        if (refreshToken != null && tokenRequest(Map.of("grant_type", "refresh_token",
-                "refresh_token", refreshToken, "client_id", KC_CLIENT))) {
-            return accessToken;
-        }
-        if (Instant.now().isBefore(noTokenUntil)) {
-            return null;
-        }
-        if (silentCode()) {
-            return accessToken;
-        }
-        log.info("autowini: no access token from the SSO session, logging in again");
-        relogin();
-        if (silentCode()) {
-            return accessToken;
-        }
-        noTokenUntil = Instant.now().plus(NO_TOKEN_PAUSE);
-        log.warn("autowini: no access token after a new login; only the pages' first photos until {}", noTokenUntil);
-        return null;
+    // ---------------------------------------------------------------- session
+
+    /** The last sign-in since the start; null when none was needed. */
+    public SignIn lastSignIn() {
+        return lastSignIn;
     }
 
-    private synchronized void dropToken() {
-        accessToken = null;
-        accessExpires = Instant.EPOCH;
+    /** A member's session, signing in when there is none; false when that does not work now (never throws). */
+    public synchronized boolean signIn() {
+        if (signedIn) {
+            return true;
+        }
+        SignIn last = lastSignIn;
+        if (last != null && last.problem() != null && Instant.now().isBefore(last.retryAt())
+                || Instant.now().isBefore(signedInAt.plus(SIGN_IN_GAP))) {
+            return false;
+        }
+        var cfg = props.importer().autowini();
+        if (cfg == null || cfg.username() == null || cfg.username().isBlank() || cfg.password() == null
+                || cfg.password().isBlank()) {
+            return signedIn(Problem.NOT_CONFIGURED, false);
+        }
+        String credentials = JSON.createObjectNode().put("username", cfg.username()).put("password", cfg.password())
+                .put("rememberMe", true).toString();
+        Page plain = viaBrowser ? null : session("", credentials, false);
+        Problem problem = problem(plain);
+        boolean inBrowser = false;
+        if ((plain == null || problem == Problem.REFUSED) && browser.enabled()) {
+            log.info("autowini does not take the plain sign-in, signing in with the browser");
+            inBrowser = true;
+            problem = problem(session("", credentials, true));
+        }
+        return signedIn(problem, inBrowser);
     }
 
-    private boolean silentCode() {
-        String verifier = base64Url(randomBytes(48));
-        String challenge;
-        try {
-            challenge = base64Url(MessageDigest.getInstance("SHA-256")
-                    .digest(verifier.getBytes(StandardCharsets.US_ASCII)));
-        } catch (NoSuchAlgorithmException e) {
-            throw new IllegalStateException(e);
-        }
-        String state = UUID.randomUUID().toString();
-        Map<String, String> query = new LinkedHashMap<>();
-        query.put("client_id", KC_CLIENT);
-        query.put("redirect_uri", KC_REDIRECT);
-        query.put("state", state);
-        query.put("response_mode", "fragment");
-        query.put("response_type", "code");
-        query.put("scope", "openid");
-        query.put("nonce", UUID.randomUUID().toString());
-        query.put("prompt", "none");
-        query.put("code_challenge", challenge);
-        query.put("code_challenge_method", "S256");
-        String location;
-        int status;
-        try {
-            HttpResponse<Void> r = HttpCalls.send(noRedirect, base(KC + "/auth?" + form(query)).GET().build(),
-                    HttpResponse.BodyHandlers.discarding(), Duration.ofSeconds(3L * props.importer().timeoutSeconds()));
-            status = r.statusCode();
-            location = r.headers().firstValue("Location").orElse("");
-        } catch (InterruptedException e) {
-            Thread.currentThread().interrupt();
-            return false;
-        } catch (IOException e) {
-            log.info("autowini token: the SSO check failed: {}", e.getMessage());
+    private boolean signedIn(Problem problem, boolean inBrowser) {
+        Instant now = Instant.now();
+        lastSignIn = new SignIn(now, problem, problem == null ? null : now.plus(problem.pause), inBrowser);
+        if (problem != null) {
+            log.warn("autowini sign-in failed ({}{}): only the first photos of a listing until {}", problem,
+                    inBrowser ? ", in the browser" : "", lastSignIn.retryAt());
+            viaBrowser = false; // the next try starts with the plain request again
             return false;
         }
-        Map<String, String> fragment = fragment(location);
-        String code = fragment.get("code");
-        if (!state.equals(fragment.get("state")) || code == null) {
-            log.info("autowini token: no code (HTTP {}, error {})", status, fragment.get("error"));
-            return false;
-        }
-        Map<String, String> exchange = new LinkedHashMap<>();
-        exchange.put("grant_type", "authorization_code");
-        exchange.put("code", code);
-        exchange.put("client_id", KC_CLIENT);
-        exchange.put("redirect_uri", KC_REDIRECT);
-        exchange.put("code_verifier", verifier);
-        return tokenRequest(exchange);
-    }
-
-    /** POST …/token; keeps the access token, its expiry and the refresh token. Logs the status only. */
-    private boolean tokenRequest(Map<String, String> payload) {
-        Page page;
-        try {
-            page = post(KC + "/token", payload, Map.of("Origin", "https://www.autowini.com",
-                    "Referer", "https://www.autowini.com/"));
-        } catch (BadRequestException e) {
-            log.info("autowini token ({}): {}", payload.get("grant_type"), e.getMessage());
-            return false;
-        }
-        Tokens t = page.status() == 200 ? parseTokens(page.body()) : null;
-        if (t == null) {
-            log.info("autowini token ({}): HTTP {}", payload.get("grant_type"), page.status());
-            if ("refresh_token".equals(payload.get("grant_type"))) {
-                refreshToken = null;
-            }
-            return false;
-        }
-        accessToken = t.access();
-        accessExpires = Instant.now().plusSeconds(t.expiresIn());
-        if (t.refresh() != null) {
-            refreshToken = t.refresh();
-        }
-        log.info("autowini token ({}): HTTP 200, valid {} s", payload.get("grant_type"), t.expiresIn());
+        log.info("Signed in to autowini{}", inBrowser ? " in the browser" : "");
+        signedIn = true;
+        viaBrowser = inBrowser;
+        signedInAt = now;
+        refreshedAt = now;
+        generation++;
         return true;
     }
 
-    record Tokens(String access, String refresh, long expiresIn) {
+    /**
+     * Renews the session that {@code seen} was the generation of: refreshed as the site's own pages do, else a new
+     * sign-in, each at most every so often.
+     *
+     * @return true when there is another session than the caller's to ask with
+     */
+    private synchronized boolean renew(int seen) {
+        if (generation != seen) {
+            return signedIn;
+        }
+        Instant now = Instant.now();
+        boolean ended = false;
+        if (now.isAfter(refreshedAt.plus(REFRESH_GAP))) {
+            refreshedAt = now;
+            Page page = session("/refresh", null, viaBrowser);
+            if (problem(page) == null) {
+                generation++;
+                return true;
+            }
+            ended = page != null && page.status() == 401;
+        }
+        if (now.isBefore(signedInAt.plus(ended ? SIGN_IN_GAP : DOUBT_GAP))) {
+            return false;
+        }
+        signedIn = false;
+        return signIn();
     }
 
-    /** {@code {"access_token": …, "expires_in": 3600, "refresh_token": …}}; null without an access token. */
-    static Tokens parseTokens(String json) {
+    /** The plain client is refused although signed in: the session moves to the browser. */
+    private synchronized boolean toBrowser(int seen) {
+        if (generation != seen) {
+            return signedIn;
+        }
+        if (!browser.enabled()) {
+            return false;
+        }
+        // the plain client goes on as a visitor: prices are read without the session
+        cookies.getCookieStore().removeAll();
+        signedIn = false;
+        viaBrowser = true;
+        signedInAt = Instant.EPOCH;
+        return signIn();
+    }
+
+    /** The cookies of a session autowini no longer takes go, so that it answers as to a visitor. */
+    private synchronized void forgetSession(int seen) {
+        if (generation != seen) {
+            return;
+        }
+        cookies.getCookieStore().removeAll();
+        if (viaBrowser) {
+            return; // the browser's session is another one
+        }
+        signedIn = false;
+        generation++;
+    }
+
+    /** A request to autowini's session API; null when there was no answer. */
+    private Page session(String path, String json, boolean inBrowser) {
+        String url = api + SESSIONS + path;
+        if (inBrowser) {
+            Map<String, String> headers = json == null
+                    ? Map.of("Accept", "application/json", "X-AW-Request", "1")
+                    : Map.of("Accept", "application/json", "X-AW-Request", "1", "Content-Type", "application/json");
+            return inBrowser("POST", url, json, headers);
+        }
+        HttpRequest.Builder request = base(url)
+                .setHeader("Accept", "application/json")
+                .header("X-AW-Request", "1")
+                .header("Origin", "https://www.autowini.com")
+                .header("Referer", SIGN_IN_PAGE);
+        if (json != null) {
+            request.header("Content-Type", "application/json");
+        }
         try {
-            JsonNode n = JSON.readTree(json);
-            String access = text(n, "access_token");
-            if (access == null) {
-                return null;
-            }
-            long expires = n.path("expires_in").asLong(300);
-            return new Tokens(access, text(n, "refresh_token"), expires > 0 ? expires : 300);
-        } catch (IOException e) {
+            return send(request.POST(json == null ? HttpRequest.BodyPublishers.noBody()
+                    : HttpRequest.BodyPublishers.ofString(json)).build());
+        } catch (BadRequestException e) {
+            log.info("autowini session: {}", e.getMessage());
             return null;
         }
     }
 
-    /** The parameters after '#' in a redirect ({@code …/silent-check-sso.html#state=…&code=…}). */
-    static Map<String, String> fragment(String location) {
-        Map<String, String> out = new LinkedHashMap<>();
-        int hash = location == null ? -1 : location.indexOf('#');
-        if (hash < 0) {
-            return out;
+    /** What a session answer says; null = it worked. */
+    static Problem problem(Page page) {
+        if (page == null) {
+            return Problem.FAILED;
         }
-        for (String part : location.substring(hash + 1).split("&")) {
-            int eq = part.indexOf('=');
-            if (eq > 0) {
-                out.put(java.net.URLDecoder.decode(part.substring(0, eq), StandardCharsets.UTF_8),
-                        java.net.URLDecoder.decode(part.substring(eq + 1), StandardCharsets.UTF_8));
-            }
+        if (page.status() == 401) {
+            return Problem.WRONG_PASSWORD;
         }
-        return out;
+        if (page.status() == 429) {
+            return Problem.TOO_MANY_ATTEMPTS;
+        }
+        if (page.status() == 403 && page.body().contains("PASSWORD_CHANGE_REQUIRED")) {
+            return Problem.PASSWORD_CHANGE;
+        }
+        if (refused(page)) {
+            return Problem.REFUSED;
+        }
+        return page.status() / 100 == 2 ? null : Problem.FAILED;
     }
 
-    private static byte[] randomBytes(int n) {
-        byte[] b = new byte[n];
-        RANDOM.nextBytes(b);
-        return b;
+    /** The bot protection's answer: HTTP 403, or a page where the API gives JSON. */
+    private static boolean refused(Page page) {
+        return page.status() == 403 || page.body().stripLeading().startsWith("<");
     }
 
-    private static String base64Url(byte[] bytes) {
-        return Base64.getUrlEncoder().withoutPadding().encodeToString(bytes);
-    }
-
-    private static String form(Map<String, String> params) {
-        return params.entrySet().stream().map(e -> enc(e.getKey()) + "=" + enc(e.getValue()))
-                .collect(Collectors.joining("&"));
-    }
-
-    // ---------------------------------------------------------------- login
-
-    /** Logs in again once for the lanes that found the session expired at the same time. */
-    private synchronized void relogin() {
-        loggedIn = false;
-        accessToken = null;
-        refreshToken = null;
-        accessExpires = Instant.EPOCH;
-        ensureLoggedIn();
-    }
-
-    private synchronized void ensureLoggedIn() {
-        if (loggedIn) {
-            return;
-        }
-        var cfg = props.importer().autowini();
-        if (cfg.username() == null || cfg.username().isBlank() || cfg.password() == null || cfg.password().isBlank()) {
-            throw new BadRequestException("autowini login is not configured: set AUTOWINI_USER and AUTOWINI_PASS "
-                    + "(environment variables or the backend's .env file)");
-        }
-        login(cfg.username(), cfg.password());
-        loggedIn = true;
-    }
-
-    void login(String username, String password) {
-        Page kc = keycloakLoginPage();
-        if (kc == null) {
-            throw new BadRequestException("autowini: could not reach the Keycloak login page");
-        }
-        Document doc = Jsoup.parse(kc.body(), kc.url());
-        Element form = doc.selectFirst("form#kc-form-login");
-        if (form == null) {
-            form = doc.select("form").stream().filter(f -> f.selectFirst("input[name=password]") != null)
-                    .findFirst().orElse(null);
-        }
-        String action = form != null && !form.attr("action").isBlank() ? form.attr("action").replace("&amp;", "&") : null;
-        if (action == null) {
-            Matcher m = LOGIN_ACTION.matcher(kc.body());
-            if (m.find()) {
-                action = m.group(1).replace("\\/", "/").replace("\\u0026", "&").replace("&amp;", "&");
-            }
-        }
-        if (action == null) {
-            throw new BadRequestException("autowini: login form not found on " + kc.url());
-        }
-
-        Map<String, String> payload = new LinkedHashMap<>();
-        if (form != null) {
-            for (Element input : form.select("input[name]")) {
-                payload.put(input.attr("name"), input.attr("value"));
-            }
-        }
-        payload.put("username", username);
-        payload.put("password", password);
-        payload.putIfAbsent("credentialId", "");
-
-        URI actionUri = URI.create(kc.url()).resolve(action);
-        Page result = post(actionUri.toString(), payload, Map.of(
-                "Origin", actionUri.getScheme() + "://" + actionUri.getHost(),
-                "Referer", kc.url()));
-
-        String finalHost = URI.create(result.url()).getHost().toLowerCase(Locale.ROOT);
-        boolean onAutowini = finalHost.contains("autowini.com");
-        boolean onAuthHost = finalHost.contains("tradewini.com") || finalHost.contains("auth");
-        if (onAutowini && !onAuthHost && !result.body().contains("kc-form-login")) {
-            log.info("Logged in to autowini as {}", username);
-            return;
-        }
-        String low = result.body().toLowerCase(Locale.ROOT);
-        if (low.contains("captcha")) {
-            throw new BadRequestException("autowini login needs a CAPTCHA; automatic login is not possible right now");
-        }
-        if (low.contains("invalid") || low.contains("incorrect") || low.contains("credential")) {
-            throw new BadRequestException("autowini rejected the username or password (check AUTOWINI_USER / AUTOWINI_PASS)");
-        }
-        throw new BadRequestException("autowini login failed (ended on " + result.url() + ", HTTP " + result.status() + ")");
-    }
-
-    /** Starts the SSO flow from several entry points; returns the first Keycloak login page reached. */
-    private Page keycloakLoginPage() {
-        Map<String, String> empty = Map.of("username", "", "password", "", "i_sRememberId", "Y", "i_sRedirect", "");
-        Page[] attempts = new Page[4];
-        for (int i = 0; i < attempts.length; i++) {
-            try {
-                Page p = switch (i) {
-                    case 0 -> post(LOGIN_URL, empty, Map.of());
-                    case 1 -> get(OAUTH_INIT);
-                    case 2 -> get(LOGIN_PAGE);
-                    default -> get(LOGIN_URL);
-                };
-                if (p.status() == 200 && looksLikeKeycloak(p)) {
-                    return p;
-                }
-            } catch (BadRequestException e) {
-                log.debug("autowini login entry point {} failed: {}", i, e.getMessage());
-            }
-        }
-        return null;
-    }
-
-    static boolean looksLikeKeycloak(Page p) {
-        String host = URI.create(p.url()).getHost();
-        String body = p.body();
-        return p.url().contains("openid-connect/auth") || body.contains("login-actions")
-                || body.contains("kc-form-login") || body.contains("kcContext")
-                || body.contains("name=\"password\"") || body.contains("loginAction")
-                || (host != null && host.contains("-auth."));
-    }
-
-    private static boolean looksLikeLogin(Page p) {
-        return p.status() == 200 && (p.body().contains("kc-form-login") || p.url().contains("openid-connect/auth"));
+    /** autowini sent us to its sign-in page instead. */
+    static boolean asksToSignIn(Page p) {
+        return p.status() == 200 && p.url().contains("/members/sign-in");
     }
 
     // ---------------------------------------------------------------- HTTP
@@ -707,15 +660,6 @@ public class AutowiniClient {
 
     Page get(String url) {
         return send(base(url).GET().build());
-    }
-
-    private Page post(String url, Map<String, String> form, Map<String, String> headers) {
-        String body = form(form);
-        HttpRequest.Builder b = base(url)
-                .header("Content-Type", "application/x-www-form-urlencoded")
-                .POST(HttpRequest.BodyPublishers.ofString(body));
-        headers.forEach(b::header);
-        return send(b.build());
     }
 
     private HttpRequest.Builder base(String url) {

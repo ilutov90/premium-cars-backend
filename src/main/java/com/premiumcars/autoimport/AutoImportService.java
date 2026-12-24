@@ -30,7 +30,9 @@ import com.premiumcars.autoimport.AutoImportTypes.SourceFilters;
 import com.premiumcars.autoimport.SourceSearch.SearchException;
 import com.premiumcars.catalog.domain.CarSource;
 import com.premiumcars.common.BadRequestException;
+import com.premiumcars.catalog.repo.CarPhotoGapRepository;
 import com.premiumcars.common.PageResponse;
+import com.premiumcars.importing.source.autowini.AutowiniClient;
 import com.premiumcars.common.NotFoundException;
 
 /** The admin panel's "Автоматичен импорт": settings, the sources' makes and models, preview, runs. */
@@ -51,12 +53,17 @@ public class AutoImportService {
     private final com.premiumcars.social.PostedChannels posted;
     private final Map<CarSource, SourceSearch> searches = new EnumMap<>(CarSource.class);
     private final AutoImportInstance instance;
+    private final CarPhotoGapRepository photoGaps;
+    private final AutowiniClient autowini;
 
     public AutoImportService(AutoImportSettingsRepository settings, AutoImportListingRepository listings,
                              AutoImportRunRepository runs, AutoImportRunner runner, AutoImportWorker worker,
                              List<SourceSearch> searches, com.premiumcars.catalog.repo.CarRepository cars,
                              com.premiumcars.catalog.service.CarService carService,
-                             com.premiumcars.social.PostedChannels posted, AutoImportInstance instance) {
+                             com.premiumcars.social.PostedChannels posted, AutoImportInstance instance,
+                             CarPhotoGapRepository photoGaps, AutowiniClient autowini) {
+        this.photoGaps = photoGaps;
+        this.autowini = autowini;
         this.instance = instance;
         this.settings = settings;
         this.listings = listings;
@@ -78,11 +85,27 @@ public class AutoImportService {
                             b.excludedFuels())).toList();
             sources.add(new SourceView(s.source(), s.enabled(), s.filters(), brands,
                     queues.getOrDefault(s.source().name(), Map.of()), worker.pausedUntil(s.source()),
-                    instance.runsHere(s.source())));
+                    instance.runsHere(s.source()), photos(s.source())));
         }
         return new Overview(settings.enabled(), runner.running(), settings.maxMileageKm(), settings.maxPriceEur(),
                 sources,
                 runs.recent(30), instance.enabled());
+    }
+
+    private AutoImportDtos.PhotoGaps photos(CarSource source) {
+        if (source != CarSource.AUTOWINI) {
+            return null;
+        }
+        var c = photoGaps.counts(source);
+        return new AutoImportDtos.PhotoGaps(c.waiting(), c.stuck(), c.completed(), autowini.lastSignIn());
+    }
+
+    /** The source's cars that still lack photos of their listing, a page at a time, the newest first. */
+    public PageResponse<CarPhotoGapRepository.Gap> missingPhotos(CarSource source, int page, int size) {
+        int p = Math.max(page, 0);
+        int s = Math.min(Math.max(size, 1), 100);
+        return PageResponse.of(photoGaps.page(source, (long) p * s, s), p, s, photoGaps.counts(source).waiting(),
+                g -> g);
     }
 
     /** The failures tab: a page of failed listings (filtered) and the reasons of all of them. */

@@ -117,3 +117,5 @@ databaseChangeLog:
       file: db/changelog/changes/058-fb-groups.sql
   - include:
       file: db/changelog/changes/059-drop-inquiry-heard-from.sql
+  - include:
+      file: db/changelog/changes/060-car-photo-gap.sql
