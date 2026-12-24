@@ -14,6 +14,7 @@ import org.springframework.stereotype.Service;
 
 import com.premiumcars.catalog.domain.CarSource;
 import com.premiumcars.catalog.domain.NewCarImage;
+import com.premiumcars.catalog.repo.CarPhotoGapRepository;
 import com.premiumcars.catalog.service.CarService;
 import com.premiumcars.catalog.web.dto.CarDtos.AdminCar;
 import com.premiumcars.catalog.web.dto.CarDtos.ImportResult;
@@ -39,6 +40,7 @@ public class ImportService {
     private final ImageDownloader downloader;
     private final ImageStorage storage;
     private final AppProperties props;
+    private final CarPhotoGapRepository photoGaps;
     /**
      * How many photos of one listing are downloaded (and stored) at a time; below 1 = 1, which downloads them one by
      * one. autowini's bot protection refuses a server downloading too fast: if it does, slow down again with this
@@ -51,12 +53,13 @@ public class ImportService {
     private java.time.Duration photoPause = java.time.Duration.ZERO;
 
     public ImportService(List<SourceAdapter> adapters, CarService carService, ImageDownloader downloader,
-                         ImageStorage storage, AppProperties props) {
+                         ImageStorage storage, AppProperties props, CarPhotoGapRepository photoGaps) {
         this.adapters = adapters; // ordered by @Order, the generic fallback is last
         this.carService = carService;
         this.downloader = downloader;
         this.storage = storage;
         this.props = props;
+        this.photoGaps = photoGaps;
     }
 
     /**
@@ -154,12 +157,12 @@ public class ImportService {
         if (price != null) {
             String cur = currency == null || currency.isBlank() ? "EUR" : currency.trim().toUpperCase(Locale.ROOT);
             data = new ImportedCar(data.sourceRef(), data.sourceLocation(), data.specs(), price, cur,
-                    data.imageUrls(), data.warnings());
+                    data.imageUrls(), data.warnings(), data.photoTotal());
         }
         if (menuModel != null && !menuModel.isBlank()) {
             data = new ImportedCar(data.sourceRef(), data.sourceLocation(),
                     data.specs().toBuilder().model(menuModel.trim()).build(), data.price(), data.currency(),
-                    data.imageUrls(), data.warnings());
+                    data.imageUrls(), data.warnings(), data.photoTotal());
         }
         Integer km = data.specs().mileageKm();
         if (maxMileageKm != null && km != null && km > maxMileageKm) {
@@ -203,6 +206,11 @@ public class ImportService {
                     downloader.lastRefusal());
         }
         AdminCar result = images.isEmpty() ? draft : carService.attachImages(draft.id(), images);
+        Integer total = data.photoTotal();
+        if (total != null && (total == 0 || images.size() < Math.min(total, maxImages))) {
+            // seen in the admin panel and filled up later (AutowiniPhotoRepair); after the car has its own photos
+            photoGaps.note(draft.id(), total == 0 ? null : total);
+        }
         return new ImportResult(result, false, images.size(), warnings);
     }
 

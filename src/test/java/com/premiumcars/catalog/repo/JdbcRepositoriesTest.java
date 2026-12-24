@@ -122,6 +122,9 @@ class JdbcRepositoriesTest {
     InquiryService inquiryService;
 
     @Autowired
+    CarPhotoGapRepository photoGaps;
+
+    @Autowired
     CarImageRepository carImages;
 
     @Autowired
@@ -345,6 +348,36 @@ class JdbcRepositoriesTest {
 
         carService.delete(draft.id());
         assertThatThrownBy(() -> carService.getAdmin(draft.id())).isInstanceOf(NotFoundException.class);
+    }
+
+    @Test
+    void testCarPhotoGap_NotedFailedCompleted_CountsAndTurns() {
+        AdminCar car = carService.createDraft(new ImportedCar("ICP1", null,
+                CarSpecs.builder().title("Kia Gap").build(), new BigDecimal("9000"), "EUR", List.of(), List.of()),
+                CarSource.AUTOWINI, "https://www.autowini.com/test/" + UUID.randomUUID());
+        var before = photoGaps.counts(CarSource.AUTOWINI);
+
+        photoGaps.note(car.id(), 60);
+        assertThat(photoGaps.due(CarSource.AUTOWINI, 1000)).anyMatch(d -> d.carId() == car.id());
+        for (int i = 0; i < 3; i++) {
+            photoGaps.failed(car.id(), null, "refused", java.time.Instant.now().plusSeconds(3600));
+        }
+
+        assertThat(photoGaps.due(CarSource.AUTOWINI, 1000)).noneMatch(d -> d.carId() == car.id());
+        assertThat(photoGaps.counts(CarSource.AUTOWINI)).isEqualTo(new CarPhotoGapRepository.Counts(
+                before.waiting() + 1, before.stuck() + 1, before.completed()));
+        assertThat(photoGaps.page(CarSource.AUTOWINI, 0, 100)).filteredOn(g -> g.carId() == car.id()).singleElement()
+                .satisfies(g -> {
+                    assertThat(g.photos()).isZero();
+                    assertThat(g.total()).isEqualTo(60);
+                    assertThat(g.attempts()).isEqualTo(3);
+                    assertThat(g.lastError()).isEqualTo("refused");
+                });
+
+        photoGaps.completed(car.id(), 60);
+        assertThat(photoGaps.counts(CarSource.AUTOWINI).completed()).isEqualTo(before.completed() + 1);
+        carService.delete(car.id());
+        assertThat(photoGaps.counts(CarSource.AUTOWINI)).isEqualTo(before);
     }
 
     @Test

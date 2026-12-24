@@ -34,7 +34,8 @@ class AutowiniClientTest {
 
     private final AutowiniClient client = new AutowiniClient(new AppProperties(null, null, null, null,
             new AppProperties.Importer(SCRIPT_UA, 5, 10, new AppProperties.Browser(false, 5),
-                    new AppProperties.Autowini("user", "pass")), null));
+                    new AppProperties.Autowini("user", "pass")), null),
+            org.mockito.Mockito.mock(com.premiumcars.importing.browser.BrowserFetch.class));
 
     @BeforeEach
     void start() throws IOException {
@@ -174,25 +175,5 @@ class AutowiniClientTest {
     void testParseItemImages_NoImages_Null() {
         assertThat(AutowiniClient.parseItemImages("{\"data\":{}}")).isNull();
         assertThat(AutowiniClient.parseItemImages("<html></html>")).isNull();
-    }
-
-    @Test
-    void testParseTokens_TokenAnswer_AccessRefreshAndExpiry() {
-        var t = AutowiniClient.parseTokens("""
-                {"access_token":"a1","expires_in":3600,"refresh_token":"r1","token_type":"Bearer"}""");
-
-        assertThat(t).isEqualTo(new AutowiniClient.Tokens("a1", "r1", 3600));
-        assertThat(AutowiniClient.parseTokens("{\"error\":\"invalid_grant\"}")).isNull();
-    }
-
-    @Test
-    void testFragment_SilentCheckRedirect_StateAndCode() {
-        var f = AutowiniClient.fragment(
-                "https://www.autowini.com/silent-check-sso.html#state=s-1&session_state=x&code=c%2B1");
-
-        assertThat(f).containsEntry("state", "s-1").containsEntry("code", "c+1");
-        assertThat(AutowiniClient.fragment("https://www.autowini.com/silent-check-sso.html#error=login_required&state=s"))
-                .containsEntry("error", "login_required").doesNotContainKey("code");
-        assertThat(AutowiniClient.fragment("")).isEmpty();
     }
 }

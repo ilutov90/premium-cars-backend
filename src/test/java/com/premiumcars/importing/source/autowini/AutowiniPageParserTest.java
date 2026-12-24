@@ -157,13 +157,11 @@ class AutowiniPageParserTest {
     }
 
     @Test
-    void recognisesKeycloakPages() {
-        assertThat(AutowiniClient.looksLikeKeycloak(new Page(200,
-                "https://member-auth.tradewini.com/realms/tradewini/protocol/openid-connect/auth?client_id=x",
-                "<form id=\"kc-form-login\" action=\"https://member-auth.tradewini.com/login-actions/authenticate\">")))
-                .isTrue();
-        assertThat(AutowiniClient.looksLikeKeycloak(new Page(200, "https://www.autowini.com/", "<html>home</html>")))
-                .isFalse();
+    void testAsksToSignIn_SignInPageOrListing_OnlyTheSignInPage() {
+        assertThat(AutowiniClient.asksToSignIn(new Page(200,
+                "https://www.autowini.com/members/sign-in?returnTo=%2FCars", "<form></form>"))).isTrue();
+        assertThat(AutowiniClient.asksToSignIn(new Page(200, "https://www.autowini.com/Cars/IC1/cars-detail",
+                "<a href=\"/members/sign-in\">Sign in</a>"))).isFalse();
     }
 
     @Test

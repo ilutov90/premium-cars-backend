@@ -1,125 +1,155 @@
 package com.premiumcars.importing.source.autowini;
 
 import java.time.Duration;
-import java.time.LocalDate;
-import java.time.ZoneId;
+import java.time.Instant;
 import java.util.HashSet;
 import java.util.List;
 import java.util.Set;
+import java.util.concurrent.atomic.AtomicBoolean;
 
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 import org.springframework.beans.factory.annotation.Value;
-import org.springframework.boot.context.event.ApplicationReadyEvent;
-import org.springframework.context.event.EventListener;
+import org.springframework.scheduling.annotation.Scheduled;
 import org.springframework.stereotype.Component;
 
 import com.premiumcars.autoimport.AutoImportInstance;
+import com.premiumcars.autoimport.AutoImportRunner;
 import com.premiumcars.catalog.domain.CarImage;
 import com.premiumcars.catalog.domain.CarSource;
 import com.premiumcars.catalog.repo.CarImageRepository;
-import com.premiumcars.catalog.repo.CarRepository;
-import com.premiumcars.catalog.repo.CarRepository.LinkedCar;
+import com.premiumcars.catalog.repo.CarPhotoGapRepository;
+import com.premiumcars.catalog.repo.CarPhotoGapRepository.Due;
 import com.premiumcars.importing.ImportService;
 import com.premiumcars.importing.SourceBlockedException;
 
 /**
- * Adds the missing photos to the autowini cars imported with only 5 (from 10 Dec 2026 autowini's listing page carries
- * only the first 5 photos; the rest come from its API with a login token, {@link AutowiniClient#itemImages}). In the
- * background after startup, on the server that runs autowini's automatic import: each car's listing photos are asked
- * from the API and the ones it lacks are added after its own, up to 20 (the automatic import's limit then). A car whose listing
- * has 5 photos (or is gone) is asked again on the next start. Off with
+ * Completes the autowini cars that were imported with fewer photos than their listing has ({@code car_photo_gap}):
+ * autowini shows visitors the first 5 only, the rest need its sign-in ({@link AutowiniClient#itemImages}). Every few
+ * minutes, on the server that runs autowini's automatic import and not while its run reads the site, the cars whose
+ * turn it is have their listing's photos asked again and the ones they lack are added after their own, up to the
+ * automatic import's limit. A car is never given up: it is asked again after 1 hour, 6 hours, then daily, until it has
+ * them or its listing is gone (the car is deleted then). Nothing is asked while the sign-in does not work. Off with
  * {@code app.importer.repair-autowini-photos=false} (tests).
  */
 @Component
 public class AutowiniPhotoRepair {
 
     private static final Logger log = LoggerFactory.getLogger(AutowiniPhotoRepair.class);
-    static final int SHORT = 5;
-    /** The cars are filled up to the automatic import's limit when they were imported (it is 30 since). */
-    static final int FILL_TO = 20;
-    static final java.time.Instant SINCE = LocalDate.of(2026, 12, 10).atStartOfDay(ZoneId.of("Europe/Sofia"))
-            .toInstant();
+    /** The automatic import's limit. */
+    static final int FILL_TO = 30;
+    static final int BATCH = 500;
+    /** So many cars in a row whose photos all failed to download: autowini refuses the server, the rest waits. */
+    static final int NOTHING_DOWNLOADED = 3;
 
-    private final CarRepository cars;
+    private final CarPhotoGapRepository gaps;
     private final CarImageRepository images;
     private final AutowiniClient client;
     private final ImportService importService;
     private final AutoImportInstance instance;
+    private final AutoImportRunner runner;
     private final boolean enabled;
+    private final AtomicBoolean busy = new AtomicBoolean();
 
-    public AutowiniPhotoRepair(CarRepository cars, CarImageRepository images, AutowiniClient client,
-                               ImportService importService, AutoImportInstance instance,
+    public AutowiniPhotoRepair(CarPhotoGapRepository gaps, CarImageRepository images, AutowiniClient client,
+                               ImportService importService, AutoImportInstance instance, AutoImportRunner runner,
                                @Value("${app.importer.repair-autowini-photos:true}") boolean enabled) {
-        this.cars = cars;
+        this.gaps = gaps;
         this.images = images;
         this.client = client;
         this.importService = importService;
         this.instance = instance;
+        this.runner = runner;
         this.enabled = enabled;
     }
 
-    @EventListener(ApplicationReadyEvent.class)
+    @Scheduled(fixedDelayString = "${app.importer.repair-autowini-photos-delay:PT10M}", initialDelayString = "PT2M")
     public void start() {
-        if (enabled && instance.runsHere(CarSource.AUTOWINI)) {
-            Thread.ofVirtual().name("autowini-photo-repair").start(this::run);
+        if (enabled && instance.runsHere(CarSource.AUTOWINI) && busy.compareAndSet(false, true)) {
+            Thread.ofVirtual().name("autowini-photo-repair").start(() -> {
+                try {
+                    run();
+                } catch (RuntimeException e) {
+                    log.warn("autowini photo repair stopped", e);
+                } finally {
+                    busy.set(false);
+                }
+            });
         }
     }
 
     void run() {
-        List<LinkedCar> todo;
-        try {
-            todo = cars.findWithPhotoCount(CarSource.AUTOWINI, SINCE, SHORT);
-        } catch (RuntimeException e) {
-            log.warn("autowini photo repair: could not list the cars", e);
+        if (runner.running(CarSource.AUTOWINI)) {
             return;
         }
-        if (todo.isEmpty()) {
-            return;
-        }
-        log.info("autowini photo repair: {} cars with {} photos", todo.size(), SHORT);
-        int repaired = 0;
+        List<Due> todo = gaps.due(CarSource.AUTOWINI, BATCH);
+        int completed = 0;
         int added = 0;
-        int failed = 0;
-        for (LinkedCar car : todo) {
+        int tried = 0;
+        int refused = 0;
+        for (Due car : todo) {
+            if (runner.running(CarSource.AUTOWINI) || !client.signIn()) {
+                break;
+            }
+            tried++;
             try {
-                int n = repair(car);
-                if (n > 0) {
-                    repaired++;
-                    added += n;
+                Result r = repair(car);
+                added += r.added();
+                completed += r.complete() ? 1 : 0;
+                refused = r.refused() ? refused + 1 : 0;
+                if (refused >= NOTHING_DOWNLOADED) {
+                    log.warn("autowini photo repair stops: no photo of {} cars in a row downloaded", refused);
+                    break;
                 }
             } catch (SourceBlockedException e) {
-                log.warn("autowini photo repair stopped after {} cars: {}; the rest on the next start", repaired,
-                        e.getMessage());
-                return;
+                log.warn("autowini photo repair stops: {}", e.getMessage());
+                break;
             } catch (RuntimeException e) {
-                failed++;
-                log.info("autowini photo repair: car {} ({}) not done: {}", car.id(), car.sourceUrl(), e.getMessage());
-            }
-            if (repaired > 0 && repaired % 100 == 0) {
-                log.info("autowini photo repair: {} of {} cars, {} photos added", repaired, todo.size(), added);
+                log.info("autowini photo repair: car {} not done: {}", car.carId(), e.getMessage());
+                gaps.failed(car.carId(), null, e.getMessage(), nextTry(car.attempts()));
             }
             if (!pause(instance.queuePause())) {
-                return;
+                break;
             }
         }
-        log.info("autowini photo repair done: {} cars got {} photos, {} failed, {} unchanged", repaired, added,
-                failed, todo.size() - repaired - failed);
+        if (tried > 0) {
+            log.info("autowini photo repair: {} cars asked, {} completed, {} photos added", tried, completed, added);
+        }
     }
 
-    /** The photos added to the car (0 when its listing has no more). */
-    int repair(LinkedCar car) {
+    /** @param refused photos were asked and none downloaded */
+    record Result(int added, boolean complete, boolean refused) {
+    }
+
+    Result repair(Due car) {
         String id = AutowiniPageParser.itemId(car.sourceUrl());
-        if (id == null) {
-            return 0;
+        AutowiniClient.ItemImages listing = id == null ? null : client.itemImages(id);
+        if (listing == null) {
+            gaps.failed(car.carId(), null, "autowini did not answer with photos", nextTry(car.attempts()));
+            return new Result(0, false, false);
         }
-        AutowiniClient.ItemImages listing = client.itemImages(id);
-        if (listing == null || listing.urls().size() <= SHORT) {
-            return 0;
-        }
-        List<CarImage> have = images.findByCarId(car.id());
+        List<CarImage> have = images.findByCarId(car.carId());
         List<String> missing = missing(have, listing.urls(), FILL_TO - have.size());
-        return missing.isEmpty() ? 0 : importService.appendPhotos(car.id(), car.sourceUrl(), missing);
+        int added = missing.isEmpty() ? 0 : importService.appendPhotos(car.carId(), car.sourceUrl(), missing);
+        boolean shownAll = listing.urls().size() >= Math.min(listing.total(), FILL_TO);
+        if (shownAll && added == missing.size()) {
+            if (added == 0) {
+                gaps.remove(car.carId());
+            } else {
+                gaps.completed(car.carId(), listing.total());
+            }
+            return new Result(added, true, false);
+        }
+        gaps.failed(car.carId(), listing.total(), shownAll
+                ? "Downloaded " + added + " of " + missing.size() + " missing photos"
+                : "autowini showed " + listing.urls().size() + " of " + listing.total() + " photos",
+                nextTry(car.attempts()));
+        return new Result(added, false, added == 0 && !missing.isEmpty());
+    }
+
+    /** @param attempts how many failed before this one */
+    static Instant nextTry(int attempts) {
+        return Instant.now().plus(Duration.ofHours(attempts == 0 ? 1 : attempts == 1 ? 6 : 24));
     }
 
     /** The listing's photos the car does not have (by photo, any size), in the listing's order, at most {@code room}. */
