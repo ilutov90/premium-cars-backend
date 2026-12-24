@@ -108,6 +108,37 @@ class AutowiniSessionTest {
     }
 
     @Test
+    void testPriceCheck_DiscountForMembersOnly_BothPricesShown() {
+        server.removeContext("/detail/v1/items/");
+        server.createContext("/detail/v1/items/", ex -> {
+            boolean member = ex.getRequestHeaders().getFirst("Cookie") != null;
+            answer(ex, 200, "{\"data\":{\"prices\":{\"bisPrice\":" + (member ? 30607 : 31472)
+                    + ",\"externalCompanyDiscount\":" + (member ? 865 : 0) + "},\"isLogin\":" + member
+                    + ",\"ipCountryName\":\"Austria\"}}");
+        });
+        server.createContext("/items/", ex -> answer(ex, 403, "<html>denied</html>"));
+
+        client.priceCheck("IC1");
+        var check = client.priceCheck("IC1");
+
+        assertThat(check.visitor()).isEqualTo(new AutowiniClient.PriceAnswer(200, false, "Austria",
+                new java.math.BigDecimal("31472"), java.math.BigDecimal.ZERO, 403, null));
+        assertThat(check.member()).isEqualTo(new AutowiniClient.PriceAnswer(200, true, "Austria",
+                new java.math.BigDecimal("30607"), new java.math.BigDecimal("865"), 403, null));
+    }
+
+    @Test
+    void testPriceCheck_SignInRefused_VisitorOnly() {
+        signInStatus = 401;
+
+        var check = client.priceCheck("IC1");
+
+        assertThat(check.visitor().bisPrice()).isEqualByComparingTo("4193");
+        assertThat(check.member()).isNull();
+        assertThat(check.signIn().problem()).isNotNull();
+    }
+
+    @Test
     void testItemPrices_SignedOut_PriceWithoutSignIn() {
         assertThat(client.itemPrices("IC1").bisPrice()).isEqualByComparingTo("4193");
         assertThat(requests).containsExactly("price");

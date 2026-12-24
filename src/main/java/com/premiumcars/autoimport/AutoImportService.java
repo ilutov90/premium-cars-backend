@@ -108,6 +108,13 @@ public class AutoImportService {
                 g -> g);
     }
 
+    public AutowiniClient.PriceCheck priceCheck(String listingId) {
+        if (!listingId.matches("IC\\d{1,12}")) {
+            throw new BadRequestException("Not an autowini listing id (expected IC1234567)");
+        }
+        return autowini.priceCheck(listingId);
+    }
+
     /** The failures tab: a page of failed listings (filtered) and the reasons of all of them. */
     public Failures failures(CarSource source, String text, int page, int size) {
         int p = Math.max(page, 0);

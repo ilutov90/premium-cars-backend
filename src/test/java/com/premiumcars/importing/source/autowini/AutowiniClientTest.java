@@ -103,6 +103,16 @@ class AutowiniClientTest {
     }
 
     @Test
+    void testParsePrices_ExternalCompanyDiscount_BisPriceTakenAsItIs() {
+        var prices = AutowiniClient.parsePrices("""
+                {"data":{"prices":{"bisPrice":30607,"bisPriceWithDiscount":30607,"buyNowDiscount":100,
+                 "externalCompanyDiscount":865,"isEventItem":false}}}""");
+
+        assertThat(prices.bisPrice()).isEqualByComparingTo("30607");
+        assertThat(prices.discountedPrice()).isNull();
+    }
+
+    @Test
     void readsThePriceFromTheApiAnswer() {
         var plain = AutowiniClient.parsePrices("""
                 {"status":200,"data":{"listingId":"IC5341711","prices":{"bisPrice":16377,"bisPriceBasic":16377,
