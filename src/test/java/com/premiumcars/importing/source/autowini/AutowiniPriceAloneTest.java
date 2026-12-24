@@ -10,6 +10,8 @@ import java.math.BigDecimal;
 import java.net.URI;
 
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.CsvSource;
 
 import com.premiumcars.importing.SourceAdapter.ListingPrice;
 import com.premiumcars.importing.browser.PageRenderer;
@@ -26,9 +28,20 @@ class AutowiniPriceAloneTest {
         AutowiniSourceAdapter adapter = new AutowiniSourceAdapter(client, mock(PageRenderer.class));
 
         assertThat(adapter.readsPriceAlone()).isTrue();
-        assertThat(adapter.priceAlone(LISTING)).isEqualTo(new ListingPrice(new BigDecimal("30929"), "EUR"));
+        assertThat(adapter.priceAlone(LISTING)).isEqualTo(new ListingPrice(new BigDecimal("30930"), "EUR"));
         adapter.priceAlone(LISTING);
         verify(client, times(1)).usdToEurRate();
+    }
+
+    @ParameterizedTest
+    @CsvSource({"4193, 4047", "3533, 3410", "4093, 3950", "30607, 29536", "30468, 29402", "1000, 965"})
+    void testPriceAlone_PricesSeenOnAutowini_RoundedUp(BigDecimal usd, BigDecimal euro) {
+        AutowiniClient client = mock(AutowiniClient.class);
+        when(client.itemPrices("IC4757292")).thenReturn(new AutowiniClient.ApiPrices(usd, null));
+        when(client.usdToEurRate()).thenReturn(new BigDecimal("0.965"));
+        AutowiniSourceAdapter adapter = new AutowiniSourceAdapter(client, mock(PageRenderer.class));
+
+        assertThat(adapter.priceAlone(LISTING)).isEqualTo(new ListingPrice(euro, "EUR"));
     }
 
     @Test

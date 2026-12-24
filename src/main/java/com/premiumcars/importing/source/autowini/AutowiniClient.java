@@ -203,6 +203,66 @@ public class AutowiniClient {
         return prices;
     }
 
+    /**
+     * What autowini answers this server for one listing's price, asked in one way.
+     *
+     * @param status    HTTP status; null when the request could not be made
+     * @param login     autowini saw a signed-in member ({@code isLogin})
+     * @param country   the country autowini takes this server's address for
+     * @param bisPrice  USD, with {@code discount} already taken off
+     * @param discount  {@code externalCompanyDiscount}, USD
+     * @param quotation {@code itemPrice} of {@code /items/{id}/quotation}, the price its page shows, USD
+     */
+    public record PriceAnswer(Integer status, Boolean login, String country, BigDecimal bisPrice, BigDecimal discount,
+                              Integer quotationStatus, BigDecimal quotation) {
+    }
+
+    /** @param signIn the member's sign-in used, null when there was none */
+    public record PriceCheck(String listingId, PriceAnswer visitor, PriceAnswer member, SignIn signIn) {
+    }
+
+    /** One listing's price as a visitor and as a member, to see whether a sign-in brings the discount. */
+    public PriceCheck priceCheck(String listingId) {
+        String price = api + "/detail/v1/items/" + enc(listingId);
+        String quotation = api + "/items/" + enc(listingId) + "/quotation";
+        PriceAnswer visitor;
+        try (HttpClient signedOut = HttpClient.newBuilder().version(HttpClient.Version.HTTP_1_1)
+                .connectTimeout(Duration.ofSeconds(props.importer().timeoutSeconds())).build()) {
+            visitor = answer(price, quotation, url -> send(signedOut, apiGet(url, "https://www.autowini.com")));
+        }
+        PriceAnswer member = signIn() ? answer(price, quotation, this::asMember) : null;
+        return new PriceCheck(listingId, visitor, member, lastSignIn);
+    }
+
+    private static PriceAnswer answer(String priceUrl, String quotationUrl, java.util.function.Function<String, Page> ask) {
+        Page price = ask(ask, priceUrl);
+        Page quotation = ask(ask, quotationUrl);
+        JsonNode data = data(price);
+        return new PriceAnswer(price == null ? null : price.status(),
+                data.path("isLogin").isBoolean() ? data.path("isLogin").asBoolean() : null,
+                data.path("ipCountryName").asText(null), positive(data.path("prices").path("bisPrice")),
+                data.path("prices").path("externalCompanyDiscount").isNumber()
+                        ? data.path("prices").path("externalCompanyDiscount").decimalValue() : null,
+                quotation == null ? null : quotation.status(), positive(data(quotation).path("itemPrice")));
+    }
+
+    private static Page ask(java.util.function.Function<String, Page> ask, String url) {
+        try {
+            return ask.apply(url);
+        } catch (BadRequestException e) {
+            log.info("autowini price check: {}", e.getMessage());
+            return null;
+        }
+    }
+
+    private static JsonNode data(Page page) {
+        try {
+            return JSON.readTree(page == null || page.status() != 200 ? "{}" : page.body()).path("data");
+        } catch (IOException e) {
+            return JSON.createObjectNode();
+        }
+    }
+
     private ApiPrices prices(String listingId, Page page) {
         if (page.status() != 200) {
             log.info("autowini API item {}: HTTP {}: {}", listingId, page.status(), snippet(page.body()));
@@ -328,6 +388,12 @@ public class AutowiniClient {
             if (bis == null) {
                 log.info("autowini API: no bisPrice (price fields: {}; answer: {})", fieldNames(prices), snippet(json));
                 return null;
+            }
+            BigDecimal partner = positive(prices.path("externalCompanyDiscount"));
+            if (partner != null) {
+                // already taken off bisPrice, but autowini applies it only for some of the addresses that ask
+                log.info("autowini API: bisPrice USD {} is after a discount of USD {}", bis.toPlainString(),
+                        partner.toPlainString());
             }
             BigDecimal discounted = prices.path("isEventItem").asBoolean(false)
                     ? positive(prices.path("bisPriceWithDiscount"))
@@ -673,8 +739,12 @@ public class AutowiniClient {
     }
 
     private Page send(HttpRequest request) {
+        return send(http, request);
+    }
+
+    private Page send(HttpClient client, HttpRequest request) {
         try {
-            HttpResponse<byte[]> r = HttpCalls.send(http, request, HttpResponse.BodyHandlers.ofByteArray(),
+            HttpResponse<byte[]> r = HttpCalls.send(client, request, HttpResponse.BodyHandlers.ofByteArray(),
                     Duration.ofSeconds(3L * props.importer().timeoutSeconds()));
             String encoding = r.headers().firstValue("Content-Encoding").orElse("");
             return new Page(r.statusCode(), r.uri().toString(),

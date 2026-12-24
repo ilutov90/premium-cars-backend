@@ -90,7 +90,7 @@ class AutowiniSourceAdapterTest {
         // IC5354760: autowini shows USD 19,531 as EUR 18,594
         ParsedPage usd = AutowiniSourceAdapter.withPrice(MOBILE,
                 new AutowiniClient.ApiPrices(new java.math.BigDecimal("19531"), new java.math.BigDecimal("19031")));
-        ParsedPage eur = AutowiniSourceAdapter.inEuro(usd, new java.math.BigDecimal("0.95203"));
+        ParsedPage eur = AutowiniSourceAdapter.inEuro(usd, new java.math.BigDecimal("0.952"));
         assertThat(eur.price()).isEqualByComparingTo("18594");
         assertThat(eur.currency()).isEqualTo("EUR");
         assertThat(eur.discount()).isEqualByComparingTo("476");

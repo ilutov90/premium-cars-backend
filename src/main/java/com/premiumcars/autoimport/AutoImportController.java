@@ -144,6 +144,13 @@ public class AutoImportController {
         return service.missingPhotos(source, page, size);
     }
 
+    /** autowini's price of one listing as this server gets it, signed out and signed in; changes nothing. */
+    @GetMapping("/AUTOWINI/price-check/{listingId}")
+    public com.premiumcars.importing.source.autowini.AutowiniClient.PriceCheck priceCheck(
+            @PathVariable String listingId) {
+        return service.priceCheck(listingId);
+    }
+
     /** How many cars of the source are on the site or drafts. */
     @GetMapping("/{source}/check")
     public AutoImportListingRepository.CatalogCheck check(@PathVariable CarSource source) {
