@@ -155,8 +155,8 @@ public class AutowiniSourceAdapter implements SourceAdapter {
     }
 
     /**
-     * The price in euro as autowini shows it: the USD price times autowini's own rate, rounded to whole euro (the
-     * discount too). Unchanged when the price is not in USD or there is no rate.
+     * The price in euro as autowini shows it: the USD price times autowini's own rate, rounded up to whole euro as
+     * its pages do (the discount too). Unchanged when the price is not in USD or there is no rate.
      */
     static ParsedPage inEuro(ParsedPage page, BigDecimal usdToEur) {
         if (page.price() == null || !"USD".equals(page.currency()) || usdToEur == null) {
@@ -168,7 +168,7 @@ public class AutowiniSourceAdapter implements SourceAdapter {
     }
 
     private static BigDecimal euro(BigDecimal usd, BigDecimal rate) {
-        return usd.multiply(rate).setScale(0, RoundingMode.HALF_UP);
+        return usd.multiply(rate).setScale(0, RoundingMode.CEILING);
     }
 
     /** ".../5d6db85f-..._1024.jpg" and ".../5d6db85f-..._320.jpg" are the same photo. */
@@ -189,7 +189,7 @@ public class AutowiniSourceAdapter implements SourceAdapter {
     }
 
     /**
-     * The API price in euro as {@link #importFrom} takes it (USD x autowini's own rate, rounded), the rate kept for
+     * The API price in euro as {@link #importFrom} takes it (USD x autowini's own rate, rounded up), the rate kept for
      * {@value #RATE_TTL_MS} ms; USD when the rate cannot be read; null when the API gives no price.
      */
     @Override
