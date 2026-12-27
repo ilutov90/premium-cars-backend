@@ -51,6 +51,9 @@ import com.premiumcars.importing.browser.BrowserFetch;
  * group with more year by year (newest posted first, {@code sort=age&desc=1}: the default order is boosted and shifts
  * while the pages are read). A filter the site did not take ({@code pageQuery} differs, or no listing has a distance
  * to the postal code) stops the make rather than read the wrong listings.
+ * <p>
+ * When fewer than {@link #COMPLETE_SHARE} of the count were read, the make is read once more after a pause; what is
+ * still missing then is explained in the make's error (not shown, shown twice, left out by the filters).
  */
 @Component
 public class AutotraderSearch implements SourceSearch {
@@ -83,8 +86,14 @@ public class AutotraderSearch implements SourceSearch {
         return java.util.Collections.unmodifiableMap(m);
     }
 
+    /** The share of a make's count that must be read for the make to count as read whole. */
+    static final double COMPLETE_SHARE = 0.98;
+    /** The wait before a make that gave too few listings is read again. */
+    static final long RETRY_PAUSE_MS = 30_000;
+
     private final Function<URI, JsonNode> pages;
     private final SearchHttp http;
+    private final long retryPauseMs;
 
     @Autowired
     public AutotraderSearch(ObjectMapper json, AppProperties props, AutoImportInstance instance,
@@ -94,12 +103,14 @@ public class AutotraderSearch implements SourceSearch {
                 "User-Agent", props.importer().userAgent(),
                 "Accept-Language", "en-CA,en;q=0.9"), browser, SITE + "/cars");
         this.pages = http::getNextData;
+        this.retryPauseMs = RETRY_PAUSE_MS;
     }
 
     /** @param pages a page's {@code __NEXT_DATA__} by its address (tests) */
     AutotraderSearch(Function<URI, JsonNode> pages) {
         this.http = null;
         this.pages = pages;
+        this.retryPauseMs = 0;
     }
 
     @Override
@@ -176,23 +187,74 @@ public class AutotraderSearch implements SourceSearch {
     @Override
     public BrandPass list(Brand brand, SourceFilters filters, Consumer<FoundListing> found) {
         Set<String> seen = new HashSet<>();
-        int expected = 0;
-        boolean[] whole = {true};
+        Reading reading = new Reading();
+        boolean again = false;
         try {
-            for (Unit u : units(brand)) {
-                if (u.fuels() != null && u.fuels().isEmpty()) {
-                    continue;
-                }
-                Reader r = new Reader(brand, u, seen, found, whole);
-                expected += r.read(slice(brand, u, filters));
+            readMake(brand, filters, seen, found, reading);
+            // a make over the window is short by design: reading it again would not show more
+            if (reading.whole && seen.size() < reading.expected * COMPLETE_SHARE) {
+                pause();
+                again = true;
+                reading = new Reading();
+                readMake(brand, filters, seen, found, reading);
             }
         } catch (SearchException e) {
-            return new BrandPass(brand.code(), brand.name(), expected, seen.size(), false, e.getMessage(), true);
+            return new BrandPass(brand.code(), brand.name(), reading.expected, seen.size(), false, e.getMessage(), true);
         }
         // listings come and go while the pages are read: a few may slip between pages
-        boolean complete = whole[0] && seen.size() >= expected * 0.98;
-        return new BrandPass(brand.code(), brand.name(), expected, seen.size(), complete,
-                complete ? null : "read " + seen.size() + " of " + expected, false);
+        boolean complete = reading.whole && seen.size() >= reading.expected * COMPLETE_SHARE;
+        return new BrandPass(brand.code(), brand.name(), reading.expected, seen.size(), complete,
+                complete ? null : "read " + seen.size() + " of " + reading.expected + (again ? " after reading twice" : "")
+                        + reading.gaps(), false);
+    }
+
+    private void readMake(Brand brand, SourceFilters filters, Set<String> seen, Consumer<FoundListing> found,
+                          Reading reading) {
+        for (Unit u : units(brand)) {
+            if (u.fuels() != null && u.fuels().isEmpty()) {
+                continue;
+            }
+            reading.expected += new Reader(brand, u, seen, found, reading).read(slice(brand, u, filters));
+        }
+    }
+
+    private void pause() {
+        if (retryPauseMs <= 0) {
+            return;
+        }
+        try {
+            Thread.sleep(retryPauseMs);
+        } catch (InterruptedException e) {
+            Thread.currentThread().interrupt();
+            throw new SearchException("interrupted");
+        }
+    }
+
+    /** One reading of a make: the site's count and what became of the results it showed. */
+    private static final class Reading {
+        private int expected;
+        private boolean whole = true;
+        private int shown;
+        private int repeated;
+        private int withoutId;
+        private final Set<String> ids = new HashSet<>();
+        private final Map<String, Integer> leftOut = new LinkedHashMap<>();
+
+        /** Why fewer listings were taken than the site counts: "; 3 not shown by the site, 5 shown twice, ...". */
+        String gaps() {
+            List<String> out = new ArrayList<>();
+            if (shown < expected) {
+                out.add((expected - shown) + " not shown by the site");
+            }
+            if (repeated > 0) {
+                out.add(repeated + " shown twice");
+            }
+            leftOut.forEach((why, n) -> out.add(n + " left out (" + why + ")"));
+            if (withoutId > 0) {
+                out.add(withoutId + " without a listing id");
+            }
+            return out.isEmpty() ? "" : "; " + String.join(", ", out);
+        }
     }
 
     /**
@@ -269,14 +331,14 @@ public class AutotraderSearch implements SourceSearch {
         private final Unit unit;
         private final Set<String> seen;
         private final Consumer<FoundListing> found;
-        private final boolean[] whole;
+        private final Reading reading;
 
-        Reader(Brand brand, Unit unit, Set<String> seen, Consumer<FoundListing> found, boolean[] whole) {
+        Reader(Brand brand, Unit unit, Set<String> seen, Consumer<FoundListing> found, Reading reading) {
             this.brand = brand;
             this.unit = unit;
             this.seen = seen;
             this.found = found;
-            this.whole = whole;
+            this.reading = reading;
         }
 
         /** @return the slice's total */
@@ -304,7 +366,7 @@ public class AutotraderSearch implements SourceSearch {
             }
             // one model group's one year over the window: only its first results can be read
             pages(s, first);
-            whole[0] = false;
+            reading.whole = false;
             return first.total();
         }
 
@@ -321,8 +383,19 @@ public class AutotraderSearch implements SourceSearch {
         }
 
         private void take(Slice s, JsonNode item) {
+            reading.shown++;
             FoundListing l = listing(item);
-            if (l == null || !inSlice(s, item)) {
+            if (l == null) {
+                reading.withoutId++;
+                return;
+            }
+            if (!reading.ids.add(l.id())) {
+                reading.repeated++;
+                return;
+            }
+            String why = leftOut(s, item);
+            if (why != null) {
+                reading.leftOut.merge(why, 1, Integer::sum);
                 return;
             }
             if (seen.add(l.id())) {
@@ -336,22 +409,30 @@ public class AutotraderSearch implements SourceSearch {
      * result's own taxonomy ids, its fuel type and condition; what the result does not say is not held against it.
      */
     static boolean inSlice(Slice s, JsonNode item) {
+        return leftOut(s, item) == null;
+    }
+
+    /** Why the result does not belong to the search, for the run's report; null when it does. */
+    static String leftOut(Slice s, JsonNode item) {
         String taxonomy = item.path("tracking").path("modelTaxonomy").asText("");
         String make = taxonomyId(taxonomy, "make_id");
         if (make != null && !make.equals(s.make())) {
-            return false;
+            return "another make";
         }
         String group = taxonomyId(taxonomy, "model_group_id");
         if (s.group() != null && group != null && !group.equals(s.group())) {
-            return false;
+            return "another model";
         }
         String fuel = item.path("tracking").path("fuelType").asText("").trim().toUpperCase(Locale.ROOT);
         if (s.fuels() != null && !fuel.isEmpty() && !s.fuels().contains(fuel)) {
-            return false;
+            return "fuel type";
         }
         String offer = item.path("vehicle").path("offerType").asText("");
-        return !(s.filters() != null && s.filters().usedOnly() && !offer.isEmpty() && !"U".equalsIgnoreCase(offer))
-                && !"N".equalsIgnoreCase(offer);
+        if ("N".equalsIgnoreCase(offer)) {
+            return "new car";
+        }
+        return s.filters() != null && s.filters().usedOnly() && !offer.isEmpty() && !"U".equalsIgnoreCase(offer)
+                ? "not used" : null;
     }
 
     private static final Pattern TAXONOMY_ID = Pattern.compile("\\b(\\w+):(\\d+)");
