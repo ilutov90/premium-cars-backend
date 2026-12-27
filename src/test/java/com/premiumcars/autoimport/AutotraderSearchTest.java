@@ -236,7 +236,62 @@ class AutotraderSearchTest {
                 filters(AutotraderFilters.DEFAULTS), l -> { });
         assertThat(p.found()).isEqualTo(4000);
         assertThat(p.complete()).isFalse();
+        assertThat(site.asked.stream().filter(q -> "2020".equals(q.get("modelyearto")))).hasSize(40);
         assertThat(p.failed()).isFalse();
+    }
+
+    private static BrandPass listBmw(FakeSite site, List<FoundListing> found) {
+        return new AutotraderSearch(site).list(new Brand("13", "BMW", true, 2018, List.of()),
+                filters(AutotraderFilters.DEFAULTS), found::add);
+    }
+
+    @Test
+    void testList_FirstReadingShort_ReadsAgainAndIsComplete() {
+        FakeSite site = new FakeSite();
+        site.add("1", 2019, 150);
+        site.hidden = 10;
+        site.hiddenRequests = 2;
+        List<FoundListing> found = new ArrayList<>();
+        BrandPass p = listBmw(site, found);
+        assertThat(p.complete()).isTrue();
+        assertThat(p.error()).isNull();
+        assertThat(found).hasSize(150).extracting(FoundListing::id).doesNotHaveDuplicates();
+        assertThat(site.asked).hasSize(4);
+    }
+
+    @Test
+    void testList_WithinTheShare_IsNotReadAgain() {
+        FakeSite site = new FakeSite();
+        site.add("1", 2019, 150);
+        site.hidden = 3;
+        site.hiddenRequests = Integer.MAX_VALUE;
+        assertThat(listBmw(site, new ArrayList<>()).complete()).isTrue();
+        assertThat(site.asked).hasSize(2);
+    }
+
+    @Test
+    void testList_ShortTwice_SaysHowManyTheSiteDidNotShow() {
+        FakeSite site = new FakeSite();
+        site.add("1", 2019, 150);
+        site.hidden = 10;
+        site.hiddenRequests = Integer.MAX_VALUE;
+        BrandPass p = listBmw(site, new ArrayList<>());
+        assertThat(p.complete()).isFalse();
+        assertThat(p.failed()).isFalse();
+        assertThat(p.error()).isEqualTo("read 140 of 150 after reading twice; 10 not shown by the site");
+        assertThat(site.asked).hasSize(4);
+    }
+
+    @Test
+    void testList_RepeatedAndNewCars_SaysWhyTheyAreMissing() {
+        FakeSite site = new FakeSite();
+        site.add("1", 2019, 90);
+        site.rows.addAll(site.rows.subList(0, 4));
+        site.offer = "N";
+        site.offerFrom = 87;
+        BrandPass p = listBmw(site, new ArrayList<>());
+        assertThat(p.error())
+                .isEqualTo("read 87 of 94 after reading twice; 4 shown twice, 3 left out (new car)");
     }
 
     @Test
@@ -320,6 +375,11 @@ class AutotraderSearchTest {
         final List<Row> rows = new ArrayList<>();
         final List<Map<String, String>> asked = new ArrayList<>();
 
+        int hidden;
+        int hiddenRequests;
+        String offer = "U";
+        int offerFrom;
+
         void add(String group, int year, int n) {
             for (int i = 0; i < n; i++) {
                 rows.add(new Row(String.format("%08x-0000-0000-0000-%012x", rows.size(), rows.size()), group, year));
@@ -350,13 +410,14 @@ class AutotraderSearchTest {
             }
             ArrayNode listings = pp.putArray("listings");
             int start = (page - 1) * size;
-            for (int i = start; i < Math.min(match.size(), Math.min(start + size, AutotraderSearch.WINDOW)); i++) {
+            int shown = asked.size() <= hiddenRequests ? match.size() - hidden : match.size();
+            for (int i = start; i < Math.min(shown, Math.min(start + size, AutotraderSearch.WINDOW)); i++) {
                 Row r = match.get(i);
                 ObjectNode item = listings.addObject();
                 item.put("id", r.id());
                 item.put("url", AutotraderSearch.SITE + "/offers/bmw-x-" + r.id());
                 item.putObject("price").put("priceRaw", new BigDecimal("20000"));
-                item.putObject("vehicle").put("modelGroup", "G" + r.group()).put("offerType", "U");
+                item.putObject("vehicle").put("modelGroup", "G" + r.group()).put("offerType", i >= offerFrom ? offer : "U");
                 item.putObject("location").put("distanceToSearchLocationInKm", 50);
                 item.putObject("tracking").put("fuelType", "b").put("mileage", "1000")
                         .put("modelTaxonomy", "[make_id:13, model_group_id:" + r.group() + ", variant_id:1];");
