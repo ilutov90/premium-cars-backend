@@ -16,7 +16,7 @@ import com.premiumcars.catalog.domain.CarSource;
 class AutoImportInstanceTest {
 
     private static AutoImportInstance instance(boolean enabled, String... sources) {
-        return new AutoImportInstance(enabled, Duration.ZERO, Duration.ZERO, Duration.ZERO, List.of(),
+        return new AutoImportInstance(enabled, Duration.ZERO, Duration.ZERO, Duration.ZERO, List.of(), Duration.ZERO,
                 List.of(sources));
     }
 

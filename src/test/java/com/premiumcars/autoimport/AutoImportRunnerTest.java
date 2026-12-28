@@ -148,6 +148,33 @@ class AutoImportRunnerTest {
         }
     }
 
+    static class FailingSearch extends FakeSearch {
+        final Map<String, Integer> failures = new HashMap<>();
+        final List<String> reads = new java.util.ArrayList<>();
+
+        @Override
+        public BrandPass list(Brand brand, SourceFilters filters, Consumer<FoundListing> found) {
+            reads.add(brand.code());
+            if (failures.merge(brand.code(), -1, Integer::sum) >= 0) {
+                results.getOrDefault(brand.code(), List.of()).stream().limit(1).forEach(found);
+                return new BrandPass(brand.code(), brand.name(), 2, 1, false, "no answer", true);
+            }
+            return super.list(brand, filters, found);
+        }
+    }
+
+    private Result passWithImportOn(SourceSearch search, boolean dryRun) {
+        SourceSettings before = settings.source(CarSource.GUAZI).orElseThrow();
+        try {
+            settings.setEnabled(true);
+            settings.updateSource(CarSource.GUAZI, true, before.filters());
+            return runner.pass(search, GUAZI, dryRun);
+        } finally {
+            settings.setEnabled(false);
+            settings.updateSource(CarSource.GUAZI, before.enabled(), before.filters());
+        }
+    }
+
     private static FoundListing listing(String id) {
         return listing(id, null);
     }
@@ -433,6 +460,42 @@ class AutoImportRunnerTest {
         });
         assertThat(result.message()).contains("bot check").contains("waited").contains("read on");
         assertThat(result.found()).isEqualTo(2);
+    }
+
+    @Test
+    void testPass_MakeFailedOnce_ReadAgainAfterTheOthersAndIsDone() {
+        int makes = (int) settings.brands(CarSource.GUAZI).stream().filter(Brand::enabled).count();
+        FailingSearch search = new FailingSearch();
+        search.failures.put("1212", 1);
+        search.results.put("1212", List.of(listing("fl1"), listing("fl2")));
+        Result result = passWithImportOn(search, false);
+        service.clearQueue(CarSource.GUAZI);
+        assertThat(search.reads).hasSize(makes + 1).endsWith("1212");
+        assertThat(result.status()).isNotEqualTo("INCOMPLETE");
+        assertThat(result.brands()).hasSize(makes).allSatisfy(b -> assertThat(b.complete()).isTrue());
+        assertThat(result.message()).contains("read again").doesNotContain("bot check");
+        assertThat(result.found()).isEqualTo(2);
+    }
+
+    @Test
+    void testPass_MakeFailedTwice_StaysFailedAndIsNotReadAThirdTime() {
+        int makes = (int) settings.brands(CarSource.GUAZI).stream().filter(Brand::enabled).count();
+        FailingSearch search = new FailingSearch();
+        search.failures.put("1212", 5);
+        Result result = passWithImportOn(search, false);
+        assertThat(search.reads).hasSize(makes + 1);
+        assertThat(result.brands()).filteredOn(BrandPass::failed).extracting(BrandPass::code).containsExactly("1212");
+        assertThat(result.message()).contains("read again").contains("no answer (nothing of it removed)");
+    }
+
+    @Test
+    void testPass_DryRunMakeFailed_IsNotReadAgain() {
+        int makes = (int) settings.brands(CarSource.GUAZI).stream().filter(Brand::enabled).count();
+        FailingSearch search = new FailingSearch();
+        search.failures.put("1212", 1);
+        Result result = passWithImportOn(search, true);
+        assertThat(result.brands()).filteredOn(BrandPass::failed).extracting(BrandPass::code).containsExactly("1212");
+        assertThat(search.reads).hasSize(makes);
     }
 
     @Test

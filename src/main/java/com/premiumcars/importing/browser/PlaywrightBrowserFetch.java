@@ -69,12 +69,21 @@ public class PlaywrightBrowserFetch implements BrowserFetch, DisposableBean {
     private record Site(BrowserContext context, Page page, long[] lastUse, String info) {
     }
 
-    /** The first line of a (Playwright) message: its JS stack trace and call log are left out. */
+    /**
+     * The first line of a (Playwright) message: its JS stack trace and call log are left out. Playwright's driver
+     * words an error as "Error {", then "message='...": the text is taken from there.
+     */
     static String firstLine(String message) {
         if (message == null) {
             return "";
         }
-        return message.lines().map(String::strip).filter(l -> !l.isEmpty()).findFirst().orElse("");
+        String line = message.lines().map(String::strip).filter(l -> !l.isEmpty() && !l.equals("Error {"))
+                .findFirst().orElse("");
+        if (!line.startsWith("message='")) {
+            return line;
+        }
+        String text = line.substring("message='".length());
+        return text.endsWith("'") ? text.substring(0, text.length() - 1) : text;
     }
 
     /** The page navigated or reloaded while the request ran (guazi's check page reloading into the site). */
