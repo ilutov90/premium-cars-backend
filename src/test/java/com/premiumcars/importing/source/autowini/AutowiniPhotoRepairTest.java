@@ -156,7 +156,7 @@ class AutowiniPhotoRepairTest {
 
     private AutowiniPhotoRepair realPause() {
         AutoImportInstance instance = new AutoImportInstance(true, java.time.Duration.ZERO, java.time.Duration.ZERO,
-                java.time.Duration.ZERO, List.of(), java.util.Set.of());
+                java.time.Duration.ZERO, List.of(), java.time.Duration.ZERO, java.util.Set.of());
         return new AutowiniPhotoRepair(gaps, images, client, importService, instance, runner, true);
     }
 

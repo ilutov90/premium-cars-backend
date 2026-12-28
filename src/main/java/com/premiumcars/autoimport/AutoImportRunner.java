@@ -55,7 +55,8 @@ import com.premiumcars.social.PostedChannels;
  *       catalog (also ones imported by hand);</li>
  *   <li>deletes the cars whose listing is gone: missing from a make read whole, or, in a make the site did not
  *       show whole (more results than it serves), not seen for {@value #STALE_DAYS} days; a make the site stopped
- *       answering for counts nothing as gone. A gone listing does not come back (guazi relists under another link
+ *       answering for counts nothing as gone (one that failed without a refusal is read once more after the
+ *       other makes). A gone listing does not come back (guazi relists under another link
  *       and id). Reserved, sold and archived cars are kept;</li>
  *   <li>stops without deleting anything when more than {@value #MAX_GONE_PERCENT}% of a source's cars would go
  *       (a site change or a bad night), and e-mails the admin;</li>
@@ -280,6 +281,7 @@ public class AutoImportRunner {
         List<BrandPass> passes = new ArrayList<>();
         List<Duration> waited = new ArrayList<>();
         boolean stillRefused = false;
+        List<Integer> unanswered = new ArrayList<>();
         for (Brand brand : brands) {
             Instant started = Instant.now();
             BrandPass p = readBrand(search, brand, s, found, brandOf);
@@ -296,7 +298,24 @@ public class AutoImportRunner {
                 p = readBrand(search, brand, s, found, brandOf);
                 stillRefused = p.failed() && refusedSince(search, started);
             }
+            if (p.failed() && !refusedSince(search, started)) {
+                unanswered.add(passes.size());
+            }
             passes.add(p);
+        }
+        // a make the site (or the browser) did not answer for, without refusing: read once more, after the others
+        List<String> readAgain = new ArrayList<>();
+        if (!unanswered.isEmpty() && !dryRun && importOn(source)) {
+            log.warn("Auto-import {}: {} makes failed; reading them again in {}", source, unanswered.size(),
+                    instance.failedWait());
+            if (waitWhileOn(source, instance.failedWait())) {
+                for (int i : unanswered) {
+                    log.info("Auto-import {}: {} failed ({}); reading it again", source, brands.get(i).name(),
+                            passes.get(i).error());
+                    passes.set(i, readBrand(search, brands.get(i), s, found, brandOf));
+                    readAgain.add(brands.get(i).name());
+                }
+            }
         }
         Set<String> complete = passes.stream().filter(BrandPass::complete).map(BrandPass::code)
                 .collect(Collectors.toSet());
@@ -384,6 +403,10 @@ public class AutoImportRunner {
             notes.add("the site asked for a bot check: waited "
                     + waited.stream().map(d -> d.toMinutes() + " min").collect(Collectors.joining(", "))
                     + (stillRefused ? " and it still refused" : " and read on"));
+        }
+        if (!readAgain.isEmpty()) {
+            notes.add("read again after " + instance.failedWait().toMinutes() + " min, the first time failed: "
+                    + String.join(", ", readAgain));
         }
         passes.stream().filter(p -> !p.complete())
                 .forEach(p -> notes.add(p.name() + ": " + (p.error() == null ? "not read whole" : p.error())

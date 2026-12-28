@@ -26,11 +26,14 @@ import com.premiumcars.catalog.domain.CarSource;
  * @param queuePause       at least this long between two imported listings of a site's queue
  * @param refusedWaits     how long a run waits, one wait after another (one budget per run), before it reads again
  *                         a make the site refused (a bot check); empty = never waits
+ * @param failedWait       how long a run waits, after its other makes, before it reads once more the makes that failed
+ *                         without a refusal (the site or the browser did not answer)
  * @param sources          the sites this server imports; empty = all of them
  */
 @Component
 public record AutoImportInstance(boolean enabled, Duration searchPause, Duration guaziSearchPause,
-                                 Duration queuePause, List<Duration> refusedWaits, Set<CarSource> sources) {
+                                 Duration queuePause, List<Duration> refusedWaits, Duration failedWait,
+                                 Set<CarSource> sources) {
 
     @Autowired
     public AutoImportInstance(@Value("${app.auto-import.enabled:true}") boolean enabled,
@@ -38,17 +41,19 @@ public record AutoImportInstance(boolean enabled, Duration searchPause, Duration
                               @Value("${app.auto-import.guazi-search-pause:PT3S}") Duration guaziSearchPause,
                               @Value("${app.auto-import.queue-pause:PT1S}") Duration queuePause,
                               @Value("${app.auto-import.refused-waits:PT30M,PT1H,PT2H}") List<Duration> refusedWaits,
+                              @Value("${app.auto-import.failed-wait:PT5M}") Duration failedWait,
                               @Value("${app.auto-import.sources:}") List<String> sources) {
-        this(enabled, searchPause, guaziSearchPause, queuePause, refusedWaits, parse(sources));
+        this(enabled, searchPause, guaziSearchPause, queuePause, refusedWaits, failedWait, parse(sources));
     }
 
     public AutoImportInstance(boolean enabled, Duration searchPause, Duration guaziSearchPause, Duration queuePause,
-                              List<Duration> refusedWaits, Set<CarSource> sources) {
+                              List<Duration> refusedWaits, Duration failedWait, Set<CarSource> sources) {
         this.enabled = enabled;
         this.searchPause = searchPause;
         this.guaziSearchPause = guaziSearchPause;
         this.queuePause = queuePause;
         this.refusedWaits = List.copyOf(refusedWaits);
+        this.failedWait = failedWait;
         this.sources = sources.isEmpty() ? Set.of() : Set.copyOf(sources);
     }
 

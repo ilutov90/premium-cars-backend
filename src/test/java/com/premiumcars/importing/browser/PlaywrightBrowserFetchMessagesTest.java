@@ -14,6 +14,15 @@ class PlaywrightBrowserFetchMessagesTest {
     }
 
     @Test
+    void testFirstLine_DriverError_ItsMessage() {
+        assertThat(PlaywrightBrowserFetch.firstLine(
+                "Error {\n  message='TypeError: Failed to fetch\n    at eval (eval at evaluate)\n  name='Error\n}"))
+                .isEqualTo("TypeError: Failed to fetch");
+        assertThat(PlaywrightBrowserFetch.firstLine("Error {\n  message='Target crashed'\n  name='Error'\n}"))
+                .isEqualTo("Target crashed");
+    }
+
+    @Test
     void testFirstLine_NullOrBlank_Empty() {
         assertThat(PlaywrightBrowserFetch.firstLine(null)).isEmpty();
         assertThat(PlaywrightBrowserFetch.firstLine("\n \n")).isEmpty();
