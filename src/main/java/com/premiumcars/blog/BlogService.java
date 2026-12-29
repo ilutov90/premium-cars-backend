@@ -137,9 +137,51 @@ public class BlogService {
         }
     }
 
+    /** Another file for a photo of the text; its id stays, so the text shows the new one where the old one was. */
+    public BlogImage replaceImage(long id, long imageId, byte[] bytes) {
+        imagePath(id, imageId);
+        String path = store(id, bytes);
+        String old = repo.replaceImage(id, imageId, path).orElse(null);
+        if (old == null) { // deleted meanwhile
+            storage.delete(path);
+            throw imageNotFound(imageId);
+        }
+        storage.delete(old);
+        return new BlogImage(imageId, url(path));
+    }
+
+    public PhotoFile coverFile(long id) {
+        String path = find(id).coverPath();
+        if (path == null) {
+            throw new NotFoundException("The article has no main photo: " + id);
+        }
+        return file(path);
+    }
+
+    public PhotoFile imageFile(long id, long imageId) {
+        return file(imagePath(id, imageId));
+    }
+
+    private PhotoFile file(String path) {
+        return new PhotoFile(storage.read(path), path.substring(path.lastIndexOf('.') + 1));
+    }
+
+    private String imagePath(long id, long imageId) {
+        return repo.findImages(id).stream().filter(i -> i.id() == imageId).findFirst()
+                .orElseThrow(() -> imageNotFound(imageId)).storagePath();
+    }
+
+    private static NotFoundException imageNotFound(long imageId) {
+        return new NotFoundException("Photo not found: " + imageId);
+    }
+
+    /** @param extension without the dot */
+    public record PhotoFile(byte[] bytes, String extension) {
+    }
+
     public void deleteImage(long id, long imageId) {
         String path = repo.deleteImage(id, imageId)
-                .orElseThrow(() -> new NotFoundException("Photo not found: " + imageId));
+                .orElseThrow(() -> imageNotFound(imageId));
         storage.delete(path);
     }
 
