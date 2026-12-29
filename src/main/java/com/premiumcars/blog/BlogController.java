@@ -2,8 +2,10 @@ package com.premiumcars.blog;
 
 import java.util.List;
 
+import org.springframework.http.CacheControl;
 import org.springframework.http.HttpStatus;
 import org.springframework.http.MediaType;
+import org.springframework.http.ResponseEntity;
 import org.springframework.web.bind.annotation.DeleteMapping;
 import org.springframework.web.bind.annotation.GetMapping;
 import org.springframework.web.bind.annotation.PathVariable;
@@ -100,6 +102,35 @@ public class BlogController {
     @ResponseStatus(HttpStatus.CREATED)
     public BlogImage addImage(@PathVariable long id, @RequestBody byte[] photo) {
         return service.addImage(id, photo);
+    }
+
+    /** Replaces a photo of the text in place, the new one as the request body. */
+    @PutMapping(value = "/api/admin/blog/{id}/images/{imageId}",
+            consumes = {MediaType.IMAGE_JPEG_VALUE, MediaType.IMAGE_PNG_VALUE, "image/webp",
+                    MediaType.APPLICATION_OCTET_STREAM_VALUE})
+    public BlogImage replaceImage(@PathVariable long id, @PathVariable long imageId, @RequestBody byte[] photo) {
+        return service.replaceImage(id, imageId, photo);
+    }
+
+    /** The photo's bytes from our own origin: the admin panel's photo editor cannot read another origin's pixels. */
+    @GetMapping("/api/admin/blog/{id}/images/{imageId}/file")
+    public ResponseEntity<byte[]> imageFile(@PathVariable long id, @PathVariable long imageId) {
+        return file(service.imageFile(id, imageId));
+    }
+
+    @GetMapping("/api/admin/blog/{id}/cover/file")
+    public ResponseEntity<byte[]> coverFile(@PathVariable long id) {
+        return file(service.coverFile(id));
+    }
+
+    private static ResponseEntity<byte[]> file(BlogService.PhotoFile photo) {
+        String type = switch (photo.extension()) {
+            case "png" -> MediaType.IMAGE_PNG_VALUE;
+            case "webp" -> "image/webp";
+            default -> MediaType.IMAGE_JPEG_VALUE;
+        };
+        return ResponseEntity.ok().contentType(MediaType.parseMediaType(type)).cacheControl(CacheControl.noStore())
+                .body(photo.bytes());
     }
 
     @DeleteMapping("/api/admin/blog/{id}/images/{imageId}")

@@ -145,6 +145,21 @@ public class BlogRepository {
                 .optional();
     }
 
+    /** Gives the photo another file and returns the old one's path; empty when the article has no such photo. */
+    public Optional<String> replaceImage(long postId, long imageId, String storagePath) {
+        return jdbc.sql("""
+                        WITH old AS (
+                            SELECT id, storage_path FROM blog_image WHERE id = :id AND post_id = :postId FOR UPDATE
+                        )
+                        UPDATE blog_image i SET storage_path = :path FROM old WHERE i.id = old.id
+                        RETURNING old.storage_path""")
+                .param("id", imageId)
+                .param("postId", postId)
+                .param("path", storagePath)
+                .query(String.class)
+                .optional();
+    }
+
     public record ImageRow(long id, String storagePath) {
     }
 

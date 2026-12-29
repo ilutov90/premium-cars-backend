@@ -2,7 +2,11 @@ package com.premiumcars.blog;
 
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
+import static org.springframework.security.test.web.servlet.request.SecurityMockMvcRequestPostProcessors.csrf;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.get;
+import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.post;
+import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.content;
+import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.header;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.jsonPath;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.status;
 
@@ -19,6 +23,8 @@ import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.boot.test.autoconfigure.web.servlet.AutoConfigureMockMvc;
 import org.springframework.boot.test.context.SpringBootTest;
 import org.springframework.boot.testcontainers.service.connection.ServiceConnection;
+import org.springframework.http.MediaType;
+import org.springframework.mock.web.MockHttpSession;
 import org.springframework.test.web.servlet.MockMvc;
 import org.testcontainers.containers.PostgreSQLContainer;
 import org.testcontainers.junit.jupiter.Container;
@@ -29,6 +35,7 @@ import com.premiumcars.blog.BlogDtos.BlogImage;
 import com.premiumcars.blog.BlogDtos.BlogPostRequest;
 import com.premiumcars.common.BadRequestException;
 import com.premiumcars.common.NotFoundException;
+import com.premiumcars.media.ImageStorage;
 
 @SpringBootTest
 @AutoConfigureMockMvc
@@ -44,6 +51,9 @@ class BlogDbTest {
 
     @Autowired
     BlogRepository repository;
+
+    @Autowired
+    ImageStorage storage;
 
     @Autowired
     MockMvc mvc;
@@ -151,5 +161,59 @@ class BlogDbTest {
         service.delete(post.id());
         assertThat(repository.findImages(post.id())).isEmpty();
         assertThatThrownBy(() -> service.get(post.id())).isInstanceOf(NotFoundException.class);
+    }
+
+    @Test
+    void testReplaceImage_NewPhoto_SameIdNewFileOldDeleted() throws Exception {
+        AdminBlogPost post = service.create(request(uniqueTitle(), "Текст", true));
+        BlogImage image = service.addImage(post.id(), photo());
+        BlogImage untouched = service.addImage(post.id(), photo());
+        String oldPath = repository.findImages(post.id()).getFirst().storagePath();
+
+        BlogImage replaced = service.replaceImage(post.id(), image.id(), photo());
+
+        assertThat(replaced.id()).isEqualTo(image.id());
+        assertThat(replaced.url()).isNotEqualTo(image.url());
+        assertThat(service.getPublic(post.slug()).images()).containsExactly(replaced, untouched);
+        assertThatThrownBy(() -> storage.read(oldPath)).isInstanceOf(RuntimeException.class);
+        assertThat(service.imageFile(post.id(), image.id()).bytes()).isEqualTo(photo());
+    }
+
+    @Test
+    void testReplaceImage_OtherArticleOrBadFile_RefusedAndKept() throws Exception {
+        AdminBlogPost post = service.create(request(uniqueTitle(), "Текст", true));
+        AdminBlogPost other = service.create(request(uniqueTitle(), "Текст", true));
+        BlogImage image = service.addImage(post.id(), photo());
+
+        assertThatThrownBy(() -> service.replaceImage(other.id(), image.id(), photo()))
+                .isInstanceOf(NotFoundException.class);
+        assertThatThrownBy(() -> service.imageFile(other.id(), image.id())).isInstanceOf(NotFoundException.class);
+        assertThatThrownBy(() -> service.replaceImage(post.id(), image.id(), new byte[2000]))
+                .isInstanceOf(BadRequestException.class);
+        assertThat(service.getPublic(post.slug()).images()).containsExactly(image);
+        assertThat(service.imageFile(post.id(), image.id()).bytes()).isEqualTo(photo());
+    }
+
+    @Test
+    void testPhotoFiles_AdminOnly_ServedWithTypeAndNotCached() throws Exception {
+        AdminBlogPost post = service.create(request(uniqueTitle(), "Текст", true));
+        BlogImage image = service.addImage(post.id(), photo());
+        String imageFile = "/api/admin/blog/" + post.id() + "/images/" + image.id() + "/file";
+        String coverFile = "/api/admin/blog/" + post.id() + "/cover/file";
+
+        mvc.perform(get(imageFile)).andExpect(status().isUnauthorized());
+        mvc.perform(get(coverFile)).andExpect(status().isUnauthorized());
+        MockHttpSession session = (MockHttpSession) mvc.perform(post("/api/admin/login").with(csrf())
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("{\"username\":\"admin\",\"password\":\"test-admin-password-1\"}"))
+                .andExpect(status().isOk()).andReturn().getRequest().getSession(false);
+        mvc.perform(get(coverFile).session(session)).andExpect(status().isNotFound());
+        service.setCover(post.id(), photo());
+        for (String path : new String[] {imageFile, coverFile}) {
+            mvc.perform(get(path).session(session)).andExpect(status().isOk())
+                    .andExpect(content().contentType("image/png"))
+                    .andExpect(header().string("Cache-Control", "no-store"))
+                    .andExpect(content().bytes(photo()));
+        }
     }
 }
