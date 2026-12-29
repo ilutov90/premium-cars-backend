@@ -119,3 +119,5 @@ databaseChangeLog:
       file: db/changelog/changes/059-drop-inquiry-heard-from.sql
   - include:
       file: db/changelog/changes/060-car-photo-gap.sql
+  - include:
+      file: db/changelog/changes/061-blog.sql
