@@ -87,6 +87,13 @@ class AutoImportRunnerTest {
         final Map<String, Boolean> listed = new HashMap<>();
         boolean byListingId;
         boolean refuseListed;
+        boolean checksBeforeRemoving;
+        int notShown;
+
+        @Override
+        public boolean checksBeforeRemoving() {
+            return checksBeforeRemoving;
+        }
 
         @Override
         public Boolean listed(String listingId) {
@@ -124,7 +131,7 @@ class AutoImportRunnerTest {
             List<FoundListing> list = results.getOrDefault(brand.code(), List.of());
             list.forEach(found);
             boolean whole = complete.getOrDefault(brand.code(), true);
-            return new BrandPass(brand.code(), brand.name(), list.size(), list.size(), whole, whole ? null : "cut", false);
+            return new BrandPass(brand.code(), brand.name(), list.size() + notShown, list.size(), whole, whole ? null : "cut", false);
         }
     }
 
@@ -211,6 +218,50 @@ class AutoImportRunnerTest {
         assertThat(runner.repricePending(CarSource.GUAZI)).isTrue();
         listings.clearReprice(CarSource.GUAZI, a.id());
         assertThat(listings.repriceCarIds(CarSource.GUAZI)).doesNotContain(a.id());
+    }
+
+    private FakeSearch threeListedThenOne(String prefix) {
+        FakeSearch search = new FakeSearch();
+        search.results.put("1212", List.of(listing(prefix + "1"), listing(prefix + "2"), listing(prefix + "3")));
+        runner.pass(search, GUAZI, false);
+        search.results.put("1212", List.of(listing(prefix + "1")));
+        search.byListingId = true;
+        search.checksBeforeRemoving = true;
+        search.listed.put(prefix + "3", false);
+        return search;
+    }
+
+    @Test
+    void testPass_MissingFromAShortReading_KeepsActiveAndRemovesGone() {
+        FakeSearch search = threeListedThenOne("chk");
+        search.notShown = 1;
+
+        Result r = runner.pass(search, GUAZI, false);
+
+        assertThat(listings.byId(CarSource.GUAZI)).containsKeys("chk1", "chk2").doesNotContainKey("chk3");
+        assertThat(r.message()).contains("1 missing from the search but still active at the site: kept");
+    }
+
+    @Test
+    void testPass_MissingAndPagesNotAnswered_KeepsThemAll() {
+        FakeSearch search = threeListedThenOne("chu");
+        search.notShown = 1;
+        search.refuseListed = true;
+
+        Result r = runner.pass(search, GUAZI, false);
+
+        assertThat(listings.byId(CarSource.GUAZI)).containsKeys("chu1", "chu2", "chu3");
+        assertThat(r.message()).contains("their pages not checked: kept until the next run");
+    }
+
+    @Test
+    void testPass_MissingFromAReadingToTheCount_RemovesWithoutLookingUp() {
+        FakeSearch search = threeListedThenOne("chw");
+        search.refuseListed = true;
+
+        runner.pass(search, GUAZI, false);
+
+        assertThat(listings.byId(CarSource.GUAZI)).containsKey("chw1").doesNotContainKeys("chw2", "chw3");
     }
 
     @Test
