@@ -57,7 +57,9 @@ import com.premiumcars.social.PostedChannels;
  *       show whole (more results than it serves), not seen for {@value #STALE_DAYS} days; a make the site stopped
  *       answering for counts nothing as gone (one that failed without a refusal is read once more after the
  *       other makes). A gone listing does not come back (guazi relists under another link
- *       and id). Reserved, sold and archived cars are kept;</li>
+ *       and id). Where the site's results leave out active listings ({@link SourceSearch#checksBeforeRemoving()}:
+ *       autotrader.ca), one missing from a make read short of the count is looked up first and kept while its page
+ *       is active. Reserved, sold and archived cars are kept;</li>
  *   <li>stops without deleting anything when more than {@value #MAX_GONE_PERCENT}% of a source's cars would go
  *       (a site change or a bad night), and e-mails the admin;</li>
  *   <li>checks the source's cars not covered by those listings (added by hand, or of makes no longer imported):
@@ -76,6 +78,10 @@ public class AutoImportRunner {
 
     /** In a make not read whole, a listing not seen for this long is gone. */
     static final int STALE_DAYS = 2;
+    /** Listings looked up one by one before their removal, per run; the others wait for the next run. */
+    static final int MAX_LOOKUPS = 300;
+    /** Lookups in a row without an answer after which a run asks no more. */
+    static final int MAX_UNANSWERED = 3;
     static final int MAX_GONE_PERCENT = 20;
     /** Below this many removals the share does not matter (a small make losing a few cars is normal). */
     static final int GUARD_MIN = 20;
@@ -223,6 +229,37 @@ public class AutoImportRunner {
             log.warn("Auto-import {} failed", source, e);
             runs.finish(runId, new Result("FAILED", 0, 0, 0, 0, List.of(), e.toString()));
         }
+    }
+
+    /** The listings not to remove: their pages are still active, or could not be checked this time. */
+    private record StillListed(Set<String> ids, int active, int unknown) {
+        static final StillListed NONE = new StillListed(Set.of(), 0, 0);
+    }
+
+    /** Looks each listing up by its id; stops asking when the site does not answer, the rest wait for the next run. */
+    private static StillListed stillListed(SourceSearch search, List<Listing> candidates) {
+        Set<String> keep = new HashSet<>();
+        int active = 0;
+        int asked = 0;
+        int unansweredInARow = 0;
+        for (Listing l : candidates) {
+            if (asked >= MAX_LOOKUPS || unansweredInARow >= MAX_UNANSWERED) {
+                keep.add(l.listingId());
+                continue;
+            }
+            asked++;
+            try {
+                if (!Boolean.FALSE.equals(search.listed(l.listingId()))) {
+                    keep.add(l.listingId());
+                    active++;
+                }
+                unansweredInARow = 0;
+            } catch (SourceSearch.SearchException e) {
+                keep.add(l.listingId());
+                unansweredInARow++;
+            }
+        }
+        return new StillListed(keep, active, keep.size() - active);
     }
 
     private void refreshCatalog(SourceSearch search) {
@@ -396,6 +433,14 @@ public class AutoImportRunner {
         List<Listing> missing = tracked.stream().filter(l -> !found.containsKey(l.listingId())).toList();
         List<Listing> toRemove = missing.stream()
                 .filter(l -> complete.contains(l.brandCode()) || l.lastSeen().isBefore(staleBefore)).toList();
+        StillListed still = StillListed.NONE;
+        if (search.checksBeforeRemoving()) {
+            Set<String> readToTheCount = passes.stream().filter(p -> p.complete() && p.found() >= p.expected())
+                    .map(BrandPass::code).collect(Collectors.toSet());
+            still = stillListed(search, toRemove.stream().filter(l -> !readToTheCount.contains(l.brandCode())).toList());
+            Set<String> keep = still.ids();
+            toRemove = toRemove.stream().filter(l -> !keep.contains(l.listingId())).toList();
+        }
         long carsToDelete = toRemove.stream().filter(l -> l.carId() != null).count();
 
         List<String> notes = new ArrayList<>();
@@ -412,6 +457,12 @@ public class AutoImportRunner {
                 .forEach(p -> notes.add(p.name() + ": " + (p.error() == null ? "not read whole" : p.error())
                         + (p.failed() ? " (nothing of it removed)"
                                 : " (only listings not seen for " + STALE_DAYS + " days removed)")));
+        if (still.active() > 0) {
+            notes.add(still.active() + " missing from the search but still active at the site: kept");
+        }
+        if (still.unknown() > 0) {
+            notes.add(still.unknown() + " missing from the search, their pages not checked: kept until the next run");
+        }
         if (unpriced > 0) {
             notes.add(unpriced + " without a price (auctions): not imported");
         }
@@ -458,8 +509,11 @@ public class AutoImportRunner {
             }
         }
         if (missing.size() > toRemove.size()) {
-            notes.add((missing.size() - toRemove.size()) + " not seen this time in makes not read whole (removed after "
-                    + STALE_DAYS + " days)");
+            int waiting = missing.size() - toRemove.size() - still.ids().size();
+            if (waiting > 0) {
+                notes.add(waiting + " not seen this time in makes not read whole (removed after " + STALE_DAYS
+                        + " days)");
+            }
         }
         // the source's other cars (added by hand, or of makes not imported now)
         // (every car the automatic import knows a listing of, also of makes not read whole this time: those are

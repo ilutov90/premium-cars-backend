@@ -47,9 +47,12 @@ import com.premiumcars.importing.browser.BrowserFetch;
  * {@code taxonomy}). Makes are {@code taxonomy.makesSorted}, a make's model groups {@code taxonomy.modelGroups[make]}
  * (filled when the make is searched); a model group is searched as {@code cat=ma13gr100038}. Prices are in CAD.
  * <p>
- * A search reaches only its first {@value #WINDOW} results: a bigger make is read model group by model group, and a
- * group with more year by year (newest posted first, {@code sort=age&desc=1}: the default order is boosted and shifts
- * while the pages are read). A filter the site did not take ({@code pageQuery} differs, or no listing has a distance
+ * The pages carry sponsored copies of listings ({@code searchResultType} "Nfm", up to 15 in 100) on top of the count, so
+ * the last listings come on a page past the count's own ({@code numberOfPages}), which the site leaves empty for the
+ * longer searches (Dec 2026: 446 of 455 BMW X3 read). A search with more results than one page is therefore read in
+ * parts, a make model group by model group and a group year by year, each part with all its pages, until its count is
+ * reached. A search reaches only its first {@value #WINDOW} results. The order is newest posted first
+ * ({@code sort=age&desc=1}: the default one is boosted and shifts while the pages are read). A filter the site did not take ({@code pageQuery} differs, or no listing has a distance
  * to the postal code) stops the make rather than read the wrong listings.
  * <p>
  * When fewer than {@link #COMPLETE_SHARE} of the count were read, the make is read once more after a pause; what is
@@ -234,7 +237,6 @@ public class AutotraderSearch implements SourceSearch {
     private static final class Reading {
         private int expected;
         private boolean whole = true;
-        private int shown;
         private int repeated;
         private int withoutId;
         private final Set<String> ids = new HashSet<>();
@@ -243,8 +245,9 @@ public class AutotraderSearch implements SourceSearch {
         /** Why fewer listings were taken than the site counts: "; 3 not shown by the site, 5 shown twice, ...". */
         String gaps() {
             List<String> out = new ArrayList<>();
-            if (shown < expected) {
-                out.add((expected - shown) + " not shown by the site");
+            int listed = ids.size() + withoutId;
+            if (listed < expected) {
+                out.add((expected - listed) + " not shown by the site");
             }
             if (repeated > 0) {
                 out.add(repeated + " shown twice");
@@ -268,6 +271,11 @@ public class AutotraderSearch implements SourceSearch {
             throw new SearchException("autotrader.ca: not a listing id: " + listingId);
         }
         return listedIn(pageProps(pages.apply(URI.create(SITE + "/offers/x-" + id))), id);
+    }
+
+    @Override
+    public boolean checksBeforeRemoving() {
+        return true;
     }
 
     static Boolean listedIn(JsonNode pageProps, String id) {
@@ -321,8 +329,8 @@ public class AutotraderSearch implements SourceSearch {
         return new Slice(brand.code(), u.group(), brand.yearFrom(), null, u.fuels(), filters.autotrader());
     }
 
-    /** A results page: the search's total, its listings and the page's data. */
-    record Page(int total, List<JsonNode> items, JsonNode pageProps) {
+    /** A results page: the search's total, its number of pages (0 = not said), its listings and the page's data. */
+    record Page(int total, int pages, List<JsonNode> items, JsonNode pageProps) {
     }
 
     /** Reads one unit's slices, splitting those over the window. */
@@ -344,7 +352,7 @@ public class AutotraderSearch implements SourceSearch {
         /** @return the slice's total */
         int read(Slice s) {
             Page first = fetch(s, 1, PAGE_SIZE);
-            if (first.total() <= WINDOW) {
+            if (first.total() <= PAGE_SIZE) {
                 pages(s, first);
                 return first.total();
             }
@@ -364,31 +372,35 @@ public class AutotraderSearch implements SourceSearch {
                 }
                 return first.total();
             }
-            // one model group's one year over the window: only its first results can be read
             pages(s, first);
-            reading.whole = false;
+            if (first.total() > WINDOW) {
+                reading.whole = false; // only its first results can be read
+            }
             return first.total();
         }
 
         private void pages(Slice s, Page first) {
-            int reachable = Math.min(first.total(), WINDOW);
-            first.items().forEach(item -> take(s, item));
-            for (int page = 2; (long) (page - 1) * PAGE_SIZE < reachable; page++) {
+            Set<String> read = new HashSet<>();
+            first.items().forEach(item -> take(s, item, read));
+            int last = Math.min(WINDOW / PAGE_SIZE,
+                    Math.max(first.pages(), (first.total() + PAGE_SIZE - 1) / PAGE_SIZE));
+            for (int page = 2; page <= last && read.size() < first.total(); page++) {
                 Page p = fetch(s, page, PAGE_SIZE);
                 if (p.items().isEmpty()) {
                     break;
                 }
-                p.items().forEach(item -> take(s, item));
+                p.items().forEach(item -> take(s, item, read));
             }
         }
 
-        private void take(Slice s, JsonNode item) {
-            reading.shown++;
+        /** @param read the listing ids this search has shown so far (sponsored copies count once) */
+        private void take(Slice s, JsonNode item, Set<String> read) {
             FoundListing l = listing(item);
             if (l == null) {
                 reading.withoutId++;
                 return;
             }
+            read.add(l.id());
             if (!reading.ids.add(l.id())) {
                 reading.repeated++;
                 return;
@@ -462,7 +474,7 @@ public class AutotraderSearch implements SourceSearch {
         }
         List<JsonNode> items = new ArrayList<>();
         pageProps.path("listings").forEach(items::add);
-        return new Page(total.asInt(), items, pageProps);
+        return new Page(total.asInt(), pageProps.path("numberOfPages").asInt(0), items, pageProps);
     }
 
     /** The site took the search's make/model, fuel types and location (else the results are not the ones asked). */

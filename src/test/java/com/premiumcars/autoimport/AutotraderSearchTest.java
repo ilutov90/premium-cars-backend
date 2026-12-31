@@ -248,38 +248,38 @@ class AutotraderSearchTest {
     @Test
     void testList_FirstReadingShort_ReadsAgainAndIsComplete() {
         FakeSite site = new FakeSite();
-        site.add("1", 2019, 150);
+        site.add("1", 2019, 90);
         site.hidden = 10;
-        site.hiddenRequests = 2;
+        site.hiddenRequests = 1;
         List<FoundListing> found = new ArrayList<>();
         BrandPass p = listBmw(site, found);
         assertThat(p.complete()).isTrue();
         assertThat(p.error()).isNull();
-        assertThat(found).hasSize(150).extracting(FoundListing::id).doesNotHaveDuplicates();
-        assertThat(site.asked).hasSize(4);
+        assertThat(found).hasSize(90).extracting(FoundListing::id).doesNotHaveDuplicates();
+        assertThat(site.asked).hasSize(2);
     }
 
     @Test
     void testList_WithinTheShare_IsNotReadAgain() {
         FakeSite site = new FakeSite();
-        site.add("1", 2019, 150);
-        site.hidden = 3;
+        site.add("1", 2019, 90);
+        site.hidden = 1;
         site.hiddenRequests = Integer.MAX_VALUE;
         assertThat(listBmw(site, new ArrayList<>()).complete()).isTrue();
-        assertThat(site.asked).hasSize(2);
+        assertThat(site.asked).hasSize(1);
     }
 
     @Test
     void testList_ShortTwice_SaysHowManyTheSiteDidNotShow() {
         FakeSite site = new FakeSite();
-        site.add("1", 2019, 150);
+        site.add("1", 2019, 90);
         site.hidden = 10;
         site.hiddenRequests = Integer.MAX_VALUE;
         BrandPass p = listBmw(site, new ArrayList<>());
         assertThat(p.complete()).isFalse();
         assertThat(p.failed()).isFalse();
-        assertThat(p.error()).isEqualTo("read 140 of 150 after reading twice; 10 not shown by the site");
-        assertThat(site.asked).hasSize(4);
+        assertThat(p.error()).isEqualTo("read 80 of 90 after reading twice; 10 not shown by the site");
+        assertThat(site.asked).hasSize(2);
     }
 
     @Test
@@ -291,7 +291,31 @@ class AutotraderSearchTest {
         site.offerFrom = 87;
         BrandPass p = listBmw(site, new ArrayList<>());
         assertThat(p.error())
-                .isEqualTo("read 87 of 94 after reading twice; 4 shown twice, 3 left out (new car)");
+                .isEqualTo("read 87 of 94 after reading twice; 4 not shown by the site, 4 shown twice, 3 left out (new car)");
+    }
+
+    @Test
+    void testList_SponsoredCopiesPushListingsToAnotherPage_ReadsThemAll() {
+        FakeSite site = new FakeSite();
+        site.add("1", 2019, 85);
+        site.add("1", 2020, 190);
+        site.sponsored = true;
+        List<FoundListing> found = new ArrayList<>();
+        BrandPass p = listBmw(site, found);
+        assertThat(p.expected()).isEqualTo(275);
+        assertThat(p.found()).isEqualTo(275);
+        assertThat(p.complete()).isTrue();
+        assertThat(found).extracting(FoundListing::id).doesNotHaveDuplicates();
+        assertThat(site.asked).anyMatch(q -> "2020".equals(q.get("modelyearto")) && "3".equals(q.get("page")));
+    }
+
+    @Test
+    void testList_FirstPageHoldsTheWholeCount_AsksNoOtherPage() {
+        FakeSite site = new FakeSite();
+        site.add("1", 2019, 80);
+        site.sponsored = true;
+        assertThat(listBmw(site, new ArrayList<>()).found()).isEqualTo(80);
+        assertThat(site.asked).hasSize(1);
     }
 
     @Test
@@ -375,6 +399,7 @@ class AutotraderSearchTest {
         final List<Row> rows = new ArrayList<>();
         final List<Map<String, String>> asked = new ArrayList<>();
 
+        boolean sponsored;
         int hidden;
         int hiddenRequests;
         String offer = "U";
@@ -384,6 +409,17 @@ class AutotraderSearchTest {
             for (int i = 0; i < n; i++) {
                 rows.add(new Row(String.format("%08x-0000-0000-0000-%012x", rows.size(), rows.size()), group, year));
             }
+        }
+
+        private List<Row> withSponsored(List<Row> organic, int size) {
+            int copies = size * 15 / 100;
+            List<Row> out = new ArrayList<>();
+            for (int from = 0; from < organic.size(); from += size - copies) {
+                List<Row> page = organic.subList(from, Math.min(from + size - copies, organic.size()));
+                out.addAll(page.subList(0, Math.min(copies, page.size())));
+                out.addAll(page);
+            }
+            return out;
         }
 
         @Override
@@ -398,12 +434,14 @@ class AutotraderSearchTest {
             String group = cat.contains("gr") ? cat.substring(cat.indexOf("gr") + 2) : null;
             int from = Integer.parseInt(q.get("modelyearfrom"));
             int to = q.containsKey("modelyearto") ? Integer.parseInt(q.get("modelyearto")) : 9999;
-            List<Row> match = rows.stream().filter(r -> group == null || r.group().equals(group))
+            List<Row> organic = rows.stream().filter(r -> group == null || r.group().equals(group))
                     .filter(r -> r.year() >= from && r.year() <= to).toList();
             int size = Integer.parseInt(q.get("size"));
             int page = Integer.parseInt(q.get("page"));
             ObjectNode pp = json.createObjectNode();
-            pp.put("numberOfResults", match.size());
+            List<Row> match = sponsored ? withSponsored(organic, size) : organic;
+            pp.put("numberOfResults", organic.size());
+            pp.put("numberOfPages", (match.size() + size - 1) / size);
             ObjectNode pageQuery = pp.putObject("pageQuery").put("cat", cat);
             if (q.containsKey("fuel")) {
                 pageQuery.put("fuel", q.get("fuel"));

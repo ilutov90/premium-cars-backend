@@ -70,6 +70,14 @@ public interface SourceSearch {
         return null;
     }
 
+    /**
+     * Whether a listing missing from a make read short of the site's count is looked up by its id
+     * ({@link #listed(String)}) before it is removed: for a site whose results pages leave out active listings.
+     */
+    default boolean checksBeforeRemoving() {
+        return false;
+    }
+
     /** As {@link #listed(String)}, inside the source's own filters where the site can tell (autowini's location). */
     default Boolean listed(String listingId, AutoImportTypes.SourceFilters filters) {
         return listed(listingId);
